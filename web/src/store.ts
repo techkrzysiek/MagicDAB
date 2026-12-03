@@ -49,7 +49,7 @@ export interface GpsStatus {
   message: string
   fix: { lat: number; lon: number; accuracy: number | null; age: number } | null
 }
-export type Lang = 'pl' | 'en' | 'de' | 'nl' | 'fr' | 'cs' | 'sk' | 'it' | 'es' | 'hr' | 'nb' | 'da' | 'sv' | 'bg'
+export type Lang = 'pl' | 'en' | 'de' | 'nl' | 'fr' | 'cs' | 'sk' | 'it' | 'es' | 'hr' | 'nb' | 'da' | 'sv' | 'bg' | 'ga'
 
 export interface SlideProgress {
   bytes: number
@@ -163,7 +163,7 @@ export function isLocal() {
 const browserLang = (navigator.language || 'en').toLowerCase()
 // (Norwegian browsers say nb, no or nn: all of them get Bokmål)
 const defaultLang: Lang =
-  (['pl', 'de', 'nl', 'fr', 'cs', 'sk', 'it', 'es', 'hr', 'nb', 'da', 'sv', 'bg'] as Lang[]).find((l) => browserLang.startsWith(l)) ??
+  (['pl', 'de', 'nl', 'fr', 'cs', 'sk', 'it', 'es', 'hr', 'nb', 'da', 'sv', 'bg', 'ga'] as Lang[]).find((l) => browserLang.startsWith(l)) ??
   (/^n[on]\b/.test(browserLang) ? 'nb' : 'en')
 
 /** Listing on the public server map (admins). */
