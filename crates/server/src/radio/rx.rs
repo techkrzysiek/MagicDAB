@@ -66,7 +66,8 @@ impl Radio {
                         log::info!("signal on {ch} was lost for {:.1} s (SNR now {:.1} dB)", t.elapsed().as_secs_f32(), s.snr);
                     }
                 }
-                self.follower.on_signal(s.synced, s.snr);
+                // (FIC errors: a weak signal, see the station view's "too weak")
+                self.follower.on_signal(s.synced, s.snr, s.fib_error_rate > 0.01 || s.fic_ber > 0.05, Instant::now());
                 if let Some(ch) = &self.channel {
                     self.monitor.signal(ch, &s);
                 }

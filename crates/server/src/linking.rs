@@ -128,6 +128,14 @@ type Stations = HashMap<u32, (Option<u16>, f32, i64)>;
 const STATION_FRESH_S: i64 = 7 * 86400;
 /// Periodic new evaluation of frequencies and antennas while DAB is heard.
 const REEVALUATE: Duration = Duration::from_secs(15 * 60);
+/// The error rate of the audio units is taken over this much time.
+const AU_WINDOW: Duration = Duration::from_millis(2500);
+/// A sub-channel without one audio unit for this long, on a clean signal, is
+/// sent without audio (the broadcaster's encoder): FM plays without being
+/// aligned. Shorter silences, or any on a weak signal, are dropouts that
+/// aligned FM bridges (03.12, a weak multiplex: a few dropouts a minute were each
+/// taken for the encoder, FM played unaligned and never got aligned).
+const NO_AUDIO_AFTER: Duration = Duration::from_secs(6);
 
 pub struct Follower {
     pub enabled: bool,
@@ -150,18 +158,26 @@ pub struct Follower {
     peaks: Vec<(u32, f32)>,
     peaks_at: Option<Instant>,
     seen_scan_id: u64,
-    // DAB quality of the service
-    au: VecDeque<(Instant, u64, u64)>,
+    // DAB quality of the service: (time, audio units ok, with errors, frames)
+    au: VecDeque<(Instant, u64, u64, u64)>,
     au_rate: f32,
-    /// The sub-channel comes, but not one audio unit in it for seconds (the
-    /// broadcaster's encoder sends nothing valid): FM plays for good.
+    /// The sub-channel comes, but not one audio unit in it (a dropout, or
+    /// nothing valid sent): DAB is bad.
+    silent: bool,
+    /// The same for long on a clean signal (the broadcaster's encoder sends
+    /// nothing valid): FM plays for good.
     no_audio: bool,
     last_stats: Option<Instant>,
     synced: bool,
     snr: f32,
+    /// When the signal was last lost or weak (FIC errors): silence then is the
+    /// reception's, not the encoder's.
+    troubled_at: Option<Instant>,
     good_since: Option<Instant>,
     bad_since: Option<Instant>,
     last_measure: Instant,
+    /// The last quick measurement of the offset (`Linker::track`).
+    last_track: Instant,
     last: Option<Measurement>,
     history: VecDeque<(i64, f32, f32, bool)>,
     events: VecDeque<(i64, String)>,
@@ -231,13 +247,16 @@ impl Follower {
             seen_scan_id: 0,
             au: VecDeque::new(),
             au_rate: 0.0,
+            silent: false,
             no_audio: false,
             last_stats: None,
             synced: false,
             snr: 0.0,
+            troubled_at: None,
             good_since: None,
             bad_since: None,
             last_measure: Instant::now(),
+            last_track: Instant::now(),
             last: None,
             history: VecDeque::new(),
             events: VecDeque::new(),
@@ -271,6 +290,8 @@ impl Follower {
             self.last = None;
             self.history.clear();
             self.au.clear();
+            self.silent = false;
+            self.no_audio = false;
             self.good_since = None;
             self.bad_since = None;
         }
@@ -346,31 +367,45 @@ impl Follower {
     /// Statistics of the decoded DAB audio of the service.
     pub fn on_stats(&mut self, s: &AudioStats, now: Instant) {
         self.last_stats = Some(now);
-        self.au.push_back((now, s.au_ok, s.au_errors));
-        while self.au.front().is_some_and(|(t, _, _)| now.duration_since(*t) > Duration::from_millis(2500)) {
+        // (counters going back: a new decoder for the service, e.g. after a
+        // reconfiguration; differences across it mean nothing)
+        if self.au.back().is_some_and(|b| s.au_ok < b.1 || s.au_errors < b.2 || s.frames < b.3) {
+            self.au.clear();
+        }
+        self.au.push_back((now, s.au_ok, s.au_errors, s.frames));
+        while self.au.front().is_some_and(|a| now.duration_since(a.0) > NO_AUDIO_AFTER + Duration::from_millis(500)) {
             self.au.pop_front();
         }
-        if let (Some(a), Some(b)) = (self.au.front(), self.au.back()) {
-            let ok = b.1.saturating_sub(a.1);
-            let err = b.2.saturating_sub(a.2);
-            self.au_rate = if ok + err > 0 { err as f32 / (ok + err) as f32 } else { 0.0 };
-            // (statistics over 1.5 s at least, they come every second: the
-            // decoder's first ones come before any audio unit)
-            let no_audio = ok + err == 0 && b.0.duration_since(a.0) >= Duration::from_millis(1500) && s.frames > 0;
-            if no_audio != self.no_audio {
-                self.no_audio = no_audio;
-                if no_audio {
-                    self.event("DAB without audio: not one audio unit in the sub-channel (the broadcaster's encoder?)");
-                } else {
-                    self.event("DAB audio again");
-                }
+        let Some(&b) = self.au.back() else { return };
+        // error rate over the last 2.5 s; none at all with the sub-channel
+        // coming for 1.5 s at least is silence (the statistics come every
+        // second, the decoder's first ones before any audio unit)
+        let Some(&a) = self.au.iter().find(|a| now.duration_since(a.0) <= AU_WINDOW) else { return };
+        let (ok, err) = (b.1 - a.1, b.2 - a.2);
+        self.au_rate = if ok + err > 0 { err as f32 / (ok + err) as f32 } else { 0.0 };
+        self.silent = ok + err == 0 && b.0.duration_since(a.0) >= Duration::from_millis(1500) && b.3 > a.3;
+        // without audio: silent all along a long stretch of clean signal
+        let first = self.au.front().copied().unwrap_or(b);
+        let clean = self.troubled_at.is_none_or(|t| t < first.0);
+        let no_audio =
+            self.silent && clean && b.1 + b.2 == first.1 + first.2 && b.0.duration_since(first.0) >= NO_AUDIO_AFTER && b.3 > first.3;
+        if no_audio != self.no_audio {
+            self.no_audio = no_audio;
+            if no_audio {
+                self.event("DAB without audio: not one audio unit in the sub-channel (the broadcaster's encoder?)");
+            } else {
+                self.event("DAB audio again");
             }
         }
     }
 
-    pub fn on_signal(&mut self, synced: bool, snr: f32) {
+    /// Synchronisation, SNR, and whether the FIC comes with errors (a weak signal).
+    pub fn on_signal(&mut self, synced: bool, snr: f32, weak: bool, now: Instant) {
         self.synced = synced;
         self.snr = snr;
+        if !synced || weak {
+            self.troubled_at = Some(now);
+        }
     }
 
     /// The FM tuner is used by hand: no automatic tuning for a while.
@@ -381,6 +416,7 @@ impl Follower {
     fn dab_good(&self, now: Instant) -> bool {
         self.synced
             && !self.no_audio
+            && !self.silent
             && self.au_rate < 0.01
             && self.last_stats.is_some_and(|t| now.duration_since(t) < Duration::from_millis(1500))
     }
@@ -388,6 +424,7 @@ impl Follower {
     fn dab_bad(&self, now: Instant) -> bool {
         !self.synced
             || self.no_audio
+            || self.silent
             || self.au_rate > 0.1
             || self.last_stats.is_none_or(|t| now.duration_since(t) > Duration::from_millis(1500))
     }
@@ -460,6 +497,10 @@ impl Follower {
                 }
                 self.last = Some(m);
             }
+        } else if matches!(self.phase, Phase::Locked { .. }) && now.duration_since(self.last_track) >= Duration::from_millis(250) {
+            // between them the offset is followed every quarter of a second
+            self.last_track = now;
+            linker.track();
         }
         self.decide(now, linker);
         actions
@@ -915,5 +956,82 @@ impl Follower {
             "history": self.history,
             "events": self.events.iter().rev().take(80).collect::<Vec<_>>(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stats(ok: u64, errors: u64, frames: u64) -> AudioStats {
+        AudioStats { au_ok: ok, au_errors: errors, frames, ..Default::default() }
+    }
+
+    /// Statistics every second for `secs` seconds; audio units come where
+    /// `audio(second)` says so. Returns the seconds `no_audio` was set.
+    fn feed(f: &mut Follower, t0: Instant, secs: u64, weak: impl Fn(u64) -> bool, audio: impl Fn(u64) -> bool) -> Vec<u64> {
+        let (mut ok, mut frames, mut set) = (0, 0, Vec::new());
+        for k in 0..secs {
+            let now = t0 + Duration::from_secs(k);
+            f.on_signal(true, 20.0, weak(k), now);
+            frames += 42;
+            if audio(k) {
+                ok += 41;
+            }
+            f.on_stats(&stats(ok, 0, frames), now);
+            if f.no_audio {
+                set.push(k);
+            }
+        }
+        set
+    }
+
+    #[test]
+    fn dropouts_of_a_few_seconds_are_no_silent_encoder() {
+        // 11C, 03.12: a few seconds without audio units now and then (reception)
+        let mut f = Follower::new(&std::env::temp_dir(), true, Mode::Auto);
+        let t0 = Instant::now();
+        let set = feed(&mut f, t0, 60, |_| false, |k| k % 12 > 3);
+        assert!(set.is_empty(), "taken for an encoder sending nothing at {set:?} s");
+    }
+
+    #[test]
+    fn a_dropout_is_bad_dab() {
+        let mut f = Follower::new(&std::env::temp_dir(), true, Mode::Auto);
+        let t0 = Instant::now();
+        feed(&mut f, t0, 13, |_| false, |k| k < 10);
+        let now = t0 + Duration::from_secs(12);
+        assert!(f.silent && f.dab_bad(now) && !f.dab_good(now));
+    }
+
+    #[test]
+    fn a_new_decoder_is_no_silence() {
+        // counters back to nothing (the decoder made anew), audio units come again
+        let mut f = Follower::new(&std::env::temp_dir(), true, Mode::Auto);
+        let t0 = Instant::now();
+        feed(&mut f, t0, 10, |_| false, |_| true);
+        for (k, (ok, frames)) in [(10u64, (30u64, 40u64)), (11, (71, 82)), (12, (112, 124))] {
+            let now = t0 + Duration::from_secs(k);
+            f.on_signal(true, 20.0, false, now);
+            f.on_stats(&stats(ok, 0, frames), now);
+            assert!(!f.silent && !f.no_audio, "at {k} s");
+        }
+    }
+
+    #[test]
+    fn an_encoder_sending_nothing_on_a_clean_signal_is_without_audio() {
+        let mut f = Follower::new(&std::env::temp_dir(), true, Mode::Auto);
+        let t0 = Instant::now();
+        let set = feed(&mut f, t0, 12, |_| false, |_| false);
+        assert!(set.first().is_some_and(|&k| (6..=8).contains(&k)), "without audio from {set:?} s");
+    }
+
+    #[test]
+    fn silence_on_a_weak_signal_is_the_reception() {
+        // FIC errors now and then: the multiplex is too weak, not its encoder silent
+        let mut f = Follower::new(&std::env::temp_dir(), true, Mode::Auto);
+        let t0 = Instant::now();
+        let set = feed(&mut f, t0, 20, |k| k % 4 == 0, |_| false);
+        assert!(set.is_empty(), "taken for an encoder sending nothing at {set:?} s");
     }
 }

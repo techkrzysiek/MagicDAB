@@ -22,10 +22,32 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 pub const RATE: usize = 48_000;
-/// An offset measured this close to the one in force (s) moves it only by
-/// `SMALL_ERROR_TAKEN` of the difference: the measurements wander by about 1 ms.
-const SMALL_ERROR_S: f64 = 0.0015;
-const SMALL_ERROR_TAKEN: f64 = 0.2;
+/// The offset in force follows the measurements in a second-order loop, as a
+/// PLL follows a clock: each measurement moves it by `PLL_KP` of its error
+/// and the FM tempo by `PLL_KI` of the error over the time since the one
+/// before. A measurement is good to a frame or two, the FM's timing against
+/// DAB is what moves (03.12, one station: 65 to 150 ppm fast, and a
+/// millisecond dropped every 10 to 25 s, as a chain with two clocks does;
+/// heard in A/B listening as the sound moving to one side).
+const PLL_KP: f64 = 0.5;
+const PLL_KI: f64 = 0.14;
+/// A measurement further than this (s) from the offset in force is a step,
+/// taken once a second one agrees to within `PLL_CONFIRM_S` (one wrong peak
+/// moves nothing), and no tempo.
+const PLL_GATE_S: f64 = 0.0005;
+const PLL_CONFIRM_S: f64 = 0.0005;
+/// `track` looks this far (frames) from the offset in force: 1.5 ms.
+const TRACK_REACH: i64 = 72;
+/// ... and takes a correlation this clear (of the first difference of the mid
+/// signal), this much above any further than `TRACK_GUARD` frames from it.
+const TRACK_MIN_CORR: f32 = 0.3;
+const TRACK_CLEAR: f32 = 1.15;
+const TRACK_GUARD: usize = 6;
+/// A tempo search moves the FM tempo only by more than this: smaller
+/// differences are the loop's (it follows up to about 0.2 %, 24 frames a
+/// quarter of a second), and a window across a millisecond dropped by the FM
+/// looks like a tempo 0.1 % off.
+const TEMPO_STEP: f64 = 0.002;
 /// No DAB for longer than this is a dropout: what comes after is placed anew.
 const DROPOUT_S: f32 = 0.4;
 /// A stall is a DAB block this much later than the longest recent interval.
@@ -46,11 +68,6 @@ const MAX_SLEW: f64 = 0.02;
 /// The DAB look-ahead approaches its target at most 2 % faster or slower,
 /// and the last bit of the way within about a second (no pitch step at the end).
 const LOOKAHEAD_TAU_S: f64 = 1.0;
-/// The FM tempo is estimated from the measurements of this much DAB (s).
-// (long: a measurement wanders by about 1 ms, the FM clock is followed to a few
-// ppm only over minutes; 40 s left the FM drifting 15 to 65 ppm, 1 to 2 ms in
-// 20 s, heard in A/B listening, 03.12)
-const TEMPO_SPAN_S: f64 = 120.0;
 /// Small offset corrections are made gradually, at most this much a frame (0.2 %:
 /// 1 ms in half a second) instead of a jump of the stream heard.
 const SLEW_PER_FRAME: f64 = 0.002;
@@ -89,6 +106,9 @@ impl Default for LinkerConfig {
 pub struct Measurement {
     /// FM ahead of DAB (ms).
     pub delay_ms: f32,
+    /// The measured offset minus the one in force (ms, + = the FM content
+    /// further on), while aligned: how closely the FM is followed.
+    pub offset_error_ms: Option<f32>,
     /// Peak to second peak ratio.
     pub confidence: f32,
     /// DAB level minus FM level (dB).
@@ -132,6 +152,8 @@ pub struct LinkerStatus {
     /// What DAB waits for a late FM on top of its look-ahead (ms).
     pub dab_extra_ms: f32,
     pub drift_ppm: f32,
+    /// Error of the last quick measurement of the offset (ms), see `track`.
+    pub track_error_ms: Option<f32>,
     pub gain_db: f32,
     pub polarity: f32,
     /// Polarity of the FM side signal (L-R): with `polarity` -1 and this +1
@@ -282,8 +304,17 @@ pub struct Linker {
     /// A large correction asked for once while FM is heard: a second
     /// measurement has to agree.
     big: Option<f64>,
-    /// (DAB frame, offset) of the last accepted measurements: the FM tempo.
-    tempo: VecDeque<(f64, f64)>,
+    /// DAB frame of the measurement the loop last followed (the time the FM
+    /// tempo's correction is spread over).
+    pll_at: Option<f64>,
+    /// An error beyond `PLL_GATE_S`, waiting for a second measurement to agree.
+    suspect: Option<f64>,
+    /// The same of a correlation of `measure` while `track` follows the FM.
+    full_suspect: Option<f64>,
+    /// DAB frame of the last measurement of `track` (it follows the FM while it finds it).
+    tracked: Option<f64>,
+    /// Its error (ms), for the debug view.
+    track_error_ms: Option<f32>,
     /// The DAB indices agree with `offset` (not after a DAB dropout).
     dab_aligned: bool,
     fm_valid: bool,
@@ -353,6 +384,9 @@ struct Corr {
     overview: Vec<f32>,
     /// The 48 kHz refinement found the peak and agreed with the tempo.
     refined: bool,
+    /// `i`, `o` are of the newest DAB (else of the window, seconds old, or
+    /// of a window further back for an FM coming later).
+    fresh: bool,
     /// The FM's tempo as the window's halves tell it, when they disagree.
     tempo_hint: Option<f64>,
 }
@@ -374,7 +408,11 @@ impl Linker {
             pending: 0.0,
             slew: 0.0,
             big: None,
-            tempo: VecDeque::new(),
+            pll_at: None,
+            suspect: None,
+            full_suspect: None,
+            tracked: None,
+            track_error_ms: None,
             dab_aligned: false,
             fm_valid: false,
             paced_by_fm: false,
@@ -491,7 +529,7 @@ impl Linker {
             self.fm_rate = 1.0;
             self.pending = 0.0;
             self.big = None;
-            self.tempo.clear();
+            self.reset_loop();
             self.target = Source::Dab;
             if self.fade > 0.0 {
                 self.events.push("FM lost while it was heard".into());
@@ -531,7 +569,7 @@ impl Linker {
                 self.events.push("DAB back after a dropout, aligning again".into());
             }
             self.dab_aligned = false;
-            self.tempo.clear();
+            self.reset_loop();
         }
         self.dab.push(pcm);
         let keep = self.keep_dec();
@@ -824,8 +862,13 @@ impl Linker {
         let c = best?;
         let accepted = self.acceptable(&c);
         let polarity = if c.bands.high < 0.0 { -1.0 } else { 1.0 };
+        let offset_error_ms = self
+            .offset
+            .filter(|_| self.dab_aligned)
+            .map(|cur| ((c.o - self.offset_at(cur + self.slew + self.pending, c.i)) * 1000.0 / RATE as f64) as f32);
         let m = Measurement {
             delay_ms: c.delay_s * 1000.0,
+            offset_error_ms,
             confidence: c.confidence,
             gain_db: c.gain_db,
             polarity,
@@ -942,19 +985,29 @@ impl Linker {
         // DAB that the FM has too (the window's is seconds old: a tempo a
         // little off would put it off by as many frames)
         let local_rate = pair.map_or(rate, |(a, b)| 1.0 + (b.1 - a.1) / (2.0 * q));
-        let (i, o, bands) = match pair {
+        let (i, o, bands, fresh) = match pair {
             Some((a, b)) => {
                 let (ic, oc) = (i0 + 2.0 * q, (a.0 + b.0) / 2.0);
                 let half = (RATE / 8) as f64;
                 let newest = (self.dab.end() as f64 - RATE as f64 / 10.0).min(self.fm.end() as f64 - oc - 16.0) - half;
-                let n = (newest > ic).then(|| self.refine(newest, oc + (local_rate - 1.0) * (newest - ic))).flatten();
-                let (i, o) = n.map_or((ic, oc), |n| (newest.round(), n.0));
                 let avg = |f: fn(&Bands) -> f32| (f(&a.2) + f(&b.2)) / 2.0;
-                (i, o, Bands { mid: avg(|b| b.mid), high: avg(|b| b.high), low: avg(|b| b.low), side: avg(|b| b.side) })
+                let mid = avg(|b| b.mid);
+                // (the newest found as clearly as the window's points: else the
+                // best within 12 frames of where the window says it is may be
+                // none, the FM having stepped since)
+                let n = (newest > ic)
+                    .then(|| self.refine(newest, oc + (local_rate - 1.0) * (newest - ic)))
+                    .flatten()
+                    .filter(|n| n.2.mid.abs() >= 0.5 * mid.abs());
+                let (i, o) = n.as_ref().map_or((ic, oc), |n| (newest.round(), n.1));
+                (i, o, Bands { mid, high: avg(|b| b.high), low: avg(|b| b.low), side: avg(|b| b.side) }, n.is_some() && back == 0.0)
             }
-            None => {
-                (i0 + 2.0 * q, o0 + (rate - 1.0) * 2.0 * q, Bands { mid: r[best].signum(), high: r[best].signum(), ..Default::default() })
-            }
+            None => (
+                i0 + 2.0 * q,
+                o0 + (rate - 1.0) * 2.0 * q,
+                Bands { mid: r[best].signum(), high: r[best].signum(), ..Default::default() },
+                false,
+            ),
         };
         // levels of the matched windows
         let off = best as i64 + seg_start - win_start;
@@ -968,7 +1021,7 @@ impl Linker {
         let stride = (r.len() / 300).max(1);
         let sign = r[best].signum();
         let overview: Vec<f32> = r.chunks(stride).map(|c| c.iter().map(|v| v * sign).fold(f32::MIN, f32::max) * sign).collect();
-        Some(Corr { i, o, rate, local_rate, confidence, bands, gain_db, delay_s, curve, overview, refined, tempo_hint })
+        Some(Corr { i, o, rate, local_rate, confidence, bands, gain_db, delay_s, curve, overview, refined, fresh, tempo_hint })
     }
 
     /// The offset at 48 kHz within 12 frames of `guess`, on a quarter second
@@ -1124,13 +1177,15 @@ impl Linker {
             let db = if self.offset.is_some() { cur + ((target - cur) * 0.1).clamp(-1.0, 1.0) } else { target };
             self.gain = 10f32.powf(db / 20.0);
         }
-        if (c.rate - self.fm_rate).abs() > 1e-7 {
+        // (made at another tempo: a tempo search, or the window's halves apart)
+        let searched = (c.rate - self.fm_rate).abs() > 1e-7;
+        if searched && (c.local_rate - self.fm_rate).abs() > TEMPO_STEP {
             // a tempo search found the FM's tempo
             self.fm_rate = c.local_rate.clamp(0.97, 1.03);
             if (c.rate - 1.0).abs() > 1e-4 || (self.fm_rate - 1.0).abs() > 1e-4 {
                 self.events.push(format!("FM tempo {:+.2} % against DAB", (self.fm_rate - 1.0) * 100.0));
             }
-            self.tempo.clear();
+            self.reset_loop();
         }
         let ms = |d: f64| d * 1000.0 / RATE as f64;
         match self.offset {
@@ -1148,73 +1203,174 @@ impl Linker {
                 // the look-ahead in force moves with it: as many frames are owed
                 self.la += d as f64;
                 self.dab_aligned = true;
-                self.tempo.clear();
+                self.reset_loop();
                 self.events.push(format!("DAB aligned again ({:+.1} ms)", ms(d as f64)));
             }
             Some(cur) => {
-                let e = c.o - self.offset_at(cur, c.i);
-                if e.abs() > 0.01 * RATE as f64 {
-                    // a step, or a tempo not followed: the history does not
-                    // tell the tempo any more
-                    self.tempo.clear();
-                }
-                self.tempo.push_back((c.i, c.o));
-                while self.tempo.front().is_some_and(|t| c.i - t.0 > TEMPO_SPAN_S * RATE as f64) {
-                    self.tempo.pop_front();
-                }
-                self.estimate_tempo();
-                if self.fade > 0.0 && e.abs() > 0.05 * RATE as f64 && !self.big.is_some_and(|b| (b - e).abs() < 0.01 * RATE as f64) {
+                // against the offset in force once the corrections under way are made
+                let e = c.o - self.offset_at(cur + self.slew + self.pending, c.i);
+                if e.abs() < 0.01 * RATE as f64 {
+                    if !self.tracking(c.i) {
+                        self.full_suspect = None;
+                        let w = ((c.confidence as f64 - 1.5) / 3.0).clamp(0.25, 1.0);
+                        self.take(e, w, c.i);
+                    } else if c.fresh && !searched && e.abs() > PLL_GATE_S * RATE as f64 {
+                        // `track` follows the FM (every quarter of a second), but
+                        // music repeating within a millisecond can hold it on a
+                        // wrong peak: the correlation over 4 s decides, once two
+                        // of it agree (03.12: the FM held 2.2 ms off for 10 s)
+                        if self.full_suspect.is_some_and(|s| (s - e).abs() <= PLL_CONFIRM_S * RATE as f64) {
+                            self.full_suspect = None;
+                            self.suspect = None;
+                            self.tracked = None;
+                            self.slew += e;
+                            self.pll_at = Some(c.i);
+                            self.events.push(format!("offset moved by {:+.1} ms (the quick measurement was off)", ms(e)));
+                        } else {
+                            self.full_suspect = Some(e);
+                        }
+                    } else if c.fresh && !searched {
+                        self.full_suspect = None;
+                    }
+                } else if self.fade > 0.0 && e.abs() > 0.05 * RATE as f64 && !self.big.is_some_and(|b| (b - e).abs() < 0.01 * RATE as f64) {
                     // FM heard: a large step needs a second measurement agreeing
                     self.big = Some(e);
                 } else {
+                    // steps of 10 ms and more jump, where they are not heard
                     self.big = None;
-                    // A measurement wanders by about a millisecond (FM and DAB
-                    // processed apart): small differences are taken a fifth at a
-                    // time, so the offset settles in between instead of jumping
-                    // back and forth (03.12: FM jumped by ~1 ms every few seconds,
-                    // heard in A/B listening and as a comb in the crossfades).
-                    // (and made gradually: a jump of the FM heard in A/B listening
-                    // moves the sound to one side; steps of 10 ms and more jump)
-                    let taken = if e.abs() < SMALL_ERROR_S * RATE as f64 { e * SMALL_ERROR_TAKEN } else { e };
-                    if e.abs() < 0.01 * RATE as f64 {
-                        self.slew = taken;
-                    } else {
-                        self.slew = 0.0;
-                        self.pending = taken;
-                        self.correct();
-                    }
-                }
-                if e.abs() > 0.01 * RATE as f64 {
+                    self.suspect = None;
+                    self.pending += self.slew + e;
+                    self.slew = 0.0;
+                    self.correct();
+                    self.pll_at = Some(c.i);
                     self.events.push(format!("offset changed by {:+.1} ms", ms(e)));
                 }
             }
         }
     }
 
-    /// The FM tempo from the offsets of the last measurements: the median of
-    /// the slopes between pairs at least 3 s apart (clock drift, or a delay
-    /// being changed by slowing the FM down).
-    fn estimate_tempo(&mut self) {
-        let pts: Vec<(f64, f64)> = self.tempo.iter().copied().collect();
-        if pts.len() < 3 || pts[pts.len() - 1].0 - pts[0].0 < 6.0 * RATE as f64 {
-            return;
+    /// `track` found the FM lately (around DAB frame `i`).
+    fn tracking(&self, i: f64) -> bool {
+        self.tracked.is_some_and(|t| (i - t).abs() < 1.5 * RATE as f64)
+    }
+
+    /// A quick measurement of the offset for the loop, every quarter of a
+    /// second between the correlations of `measure`: a quarter of a second at the
+    /// newest DAB, within 1.5 ms of the offset in force. Returns its error (ms).
+    pub fn track(&mut self) -> Option<f32> {
+        if !self.fm_valid || !self.dab_aligned {
+            return None;
         }
-        // (the longest pairs: the error of a slope is the wander of a measurement
-        // over the time between the two)
-        let shortest = (3.0 * RATE as f64).max((pts[pts.len() - 1].0 - pts[0].0) * 0.5);
-        let mut slopes = Vec::new();
-        for (k, a) in pts.iter().enumerate() {
-            for b in &pts[k + 1..] {
-                if b.0 - a.0 >= shortest {
-                    slopes.push((b.1 - a.1) / (b.0 - a.0));
-                }
+        let cur = self.offset?;
+        let half = (RATE / 8) as f64;
+        let pred_now = self.offset_at(cur + self.slew + self.pending, self.dab.end() as f64);
+        let at =
+            ((self.dab.end() as f64 - RATE as f64 / 10.0).min(self.fm.end() as f64 - pred_now - TRACK_REACH as f64 - 16.0) - half).floor();
+        // (new DAB since the last one)
+        if self.tracked.is_some_and(|t| at - t < RATE as f64 / 8.0) {
+            return None;
+        }
+        let pred = self.offset_at(cur + self.slew + self.pending, at);
+        let (o, coef) = self.fine_lag(at, pred, TRACK_REACH)?;
+        if coef.abs() < TRACK_MIN_CORR {
+            return None;
+        }
+        let e = o - pred;
+        self.tracked = Some(at);
+        let w = ((coef.abs() as f64 - 0.2) / 0.4).clamp(0.25, 1.0);
+        self.take(e, w, at);
+        let ms = (e * 1000.0 / RATE as f64) as f32;
+        self.track_error_ms = Some(ms);
+        Some(ms)
+    }
+
+    /// The offset at 48 kHz within `reach` frames of `guess`, on a quarter
+    /// second of DAB around frame `at`, and the correlation there (of the mid
+    /// signal's first difference, as `refine`); none at the edge or without the audio.
+    fn fine_lag(&self, at: f64, guess: f64, reach: i64) -> Option<(f64, f32)> {
+        let n = (RATE / 4) as i64;
+        let start = at.round() as i64 - n / 2;
+        let guess = guess.round() as i64;
+        let diff = |f: &Frames, from: i64, len: i64| -> Option<Vec<f64>> {
+            let mut prev = f.get(from - 1).map(|(l, r)| (l + r) as f64)?;
+            (from..from + len)
+                .map(|i| {
+                    let v = f.get(i).map(|(l, r)| (l + r) as f64)?;
+                    let d = v - prev;
+                    prev = v;
+                    Some(d)
+                })
+                .collect()
+        };
+        let x = diff(&self.dab, start, n)?;
+        let y = diff(&self.fm, start + guess - reach, n + 2 * reach)?;
+        let n = n as usize;
+        let ex: f64 = x.iter().map(|v| v * v).sum();
+        let mut ey: f64 = y[..n].iter().map(|v| v * v).sum();
+        let mut c = Vec::with_capacity(2 * reach as usize + 1);
+        for k in 0..=2 * reach as usize {
+            if k > 0 {
+                ey += y[k + n - 1] * y[k + n - 1] - y[k - 1] * y[k - 1];
             }
+            let acc: f64 = x.iter().zip(&y[k..k + n]).map(|(a, b)| a * b).sum();
+            c.push((acc / (ex * ey).max(1e-12).sqrt()) as f32);
         }
-        if slopes.is_empty() {
-            return;
+        let k = (0..c.len()).max_by(|&a, &b| c[a].abs().total_cmp(&c[b].abs()))?;
+        if k == 0 || k == c.len() - 1 {
+            return None;
         }
-        slopes.sort_by(|a, b| a.total_cmp(b));
-        self.fm_rate = (1.0 + slopes[slopes.len() / 2]).clamp(0.97, 1.03);
+        // a peak standing out: music repeating within the reach gives several alike
+        let second = c.iter().enumerate().filter(|(j, _)| j.abs_diff(k) > TRACK_GUARD).map(|(_, v)| v.abs()).fold(0f32, f32::max);
+        if c[k].abs() < TRACK_CLEAR * second {
+            return None;
+        }
+        let sign = c[k].signum();
+        let (a, b, d) = (c[k - 1] * sign, c[k] * sign, c[k + 1] * sign);
+        let curve = a - 2.0 * b + d;
+        let frac = if curve < 0.0 { (0.5 * (a - d) / curve).clamp(-0.5, 0.5) as f64 } else { 0.0 };
+        Some(((guess - reach + k as i64) as f64 + frac, c[k]))
+    }
+
+    /// A measured error `e` (frames, within 10 ms) of the offset in force at
+    /// DAB frame `i`, weighed `w`: a step of the loop, or a step of the FM's
+    /// timing once a second measurement agrees.
+    fn take(&mut self, e: f64, w: f64, i: f64) {
+        self.big = None;
+        if e.abs() <= PLL_GATE_S * RATE as f64 {
+            self.suspect = None;
+            self.follow(e, w, i);
+        } else if self.suspect.is_some_and(|s| (s - e).abs() <= PLL_CONFIRM_S * RATE as f64) {
+            // the FM's timing stepped (a chain dropping a millisecond now and
+            // then): the offset follows, the tempo stays
+            self.suspect = None;
+            self.slew += e;
+            self.pll_at = Some(i);
+            if e.abs() >= 0.002 * RATE as f64 {
+                self.events.push(format!("offset moved by {:+.1} ms", e * 1000.0 / RATE as f64));
+            }
+        } else {
+            self.suspect = Some(e);
+        }
+    }
+
+    /// One step of the loop for a measurement `e` frames off the offset in
+    /// force at DAB frame `i`: the offset moves by a part of it (gradually,
+    /// where it is not heard), the FM tempo by a part of it over the time since
+    /// the step before. `w`: how much the measurement counts (1 when clear).
+    fn follow(&mut self, e: f64, w: f64, i: f64) {
+        let span = self.pll_at.map_or(2.0 * RATE as f64, |at| i - at).clamp(RATE as f64 / 4.0, 30.0 * RATE as f64);
+        self.slew += PLL_KP * w * e;
+        self.fm_rate = (self.fm_rate + PLL_KI * w * e / span).clamp(0.97, 1.03);
+        self.pll_at = Some(i);
+    }
+
+    /// The loop starts over (a new FM tempo, DAB placed anew, FM lost).
+    fn reset_loop(&mut self) {
+        self.pll_at = None;
+        self.suspect = None;
+        self.full_suspect = None;
+        self.tracked = None;
+        self.track_error_ms = None;
     }
 
     pub fn status(&self) -> LinkerStatus {
@@ -1230,6 +1386,7 @@ impl Linker {
             fm_ahead_ms: self.median_ahead(),
             dab_extra_ms: (self.extra * 1000.0 / RATE as f64) as f32,
             drift_ppm: ((self.fm_rate - 1.0) * 1e6) as f32,
+            track_error_ms: self.track_error_ms,
             gain_db: 20.0 * self.gain.log10(),
             polarity: self.polarity,
             side_polarity: self.side_polarity,
@@ -1285,6 +1442,9 @@ mod tests {
         static BASS: std::cell::RefCell<f32> = const { std::cell::RefCell::new(0.0) };
         /// FM with its bass inverted, as by the phase rotator of an FM processor.
         static FM_BASS_FLIP: std::cell::RefCell<bool> = const { std::cell::RefCell::new(false) };
+        /// The FM skipping this many frames of the programme every so many
+        /// seconds (a chain with two clocks dropping a millisecond now and then).
+        static FM_DROPS: std::cell::RefCell<Option<(f32, f64)>> = const { std::cell::RefCell::new(None) };
         /// DAB superframes when they are complete on air (with their fifth CIF, CIFs
         /// four at a time every 96 ms), the first one due from this time (s) on
         /// 0.1 s late (a busy computer); None: one every 120 ms.
@@ -1361,6 +1521,11 @@ mod tests {
             // convention below), its clock off by `ppm`
             let mut f = Vec::with_capacity(block * 2);
             let rate = 1.0 + ppm(t) * 1e-6;
+            if let Some((every, n)) = FM_DROPS.with(|d| *d.borrow()) {
+                if step > 0 && (t / every).floor() > ((t - 0.01) / every).floor() {
+                    fm_x += n;
+                }
+            }
             for _ in 0..block {
                 let x = fm_x;
                 fm_x += rate;
@@ -1413,6 +1578,8 @@ mod tests {
             }
             if step % 200 == 100 {
                 l.measure(now);
+            } else if step % 25 == 12 {
+                l.track();
             }
             decide(&mut l, t);
             step += 1;
@@ -1619,7 +1786,7 @@ mod tests {
                 }
             },
         );
-        assert!(settled.0 > 0.95, "DAB off the FM: correlation {} at {} s", settled.0, settled.1);
+        assert!(settled.0 > 0.95, "DAB off the FM: correlation {} at {} s: {:?}", settled.0, settled.1, l.events);
         assert!(l.aligned());
         assert_eq!(l.source(), Source::Dab);
         assert!(max_jump(&out[RATE * 2 * 14..]) < 0.5, "click {}", max_jump(&out[RATE * 2 * 14..]));
@@ -1703,6 +1870,176 @@ mod tests {
         let lags: Vec<i64> = (40..88).map(|s| lag(s * RATE)).collect();
         let worst = lags.windows(2).map(|w| (w[1] - w[0]).abs()).max().unwrap();
         assert!(worst <= 3 && lags.iter().all(|l| l.abs() <= 24), "FM against DAB (frames), every second: {lags:?}");
+    }
+
+    /// A measurement at the FM tempo in force (as `measure` makes them).
+    fn corr(i: f64, o: f64, rate: f64) -> Corr {
+        Corr {
+            i,
+            o,
+            rate,
+            local_rate: rate,
+            confidence: 5.0,
+            bands: Bands { mid: 0.9, high: 0.9, low: 0.9, side: 0.9 },
+            gain_db: 0.0,
+            delay_s: o as f32 / RATE as f32,
+            curve: Vec::new(),
+            overview: Vec::new(),
+            refined: true,
+            fresh: true,
+            tempo_hint: None,
+        }
+    }
+
+    /// Measurements every 2 s of an FM whose tempo wanders (30 ppm off, then
+    /// 60 ppm either way and back within a minute), each within 3 frames and
+    /// every seventh 1.5 ms off: `(the offset in force minus the truth, how far
+    /// it moved)` after each, from the second minute.
+    fn follow(ppm: impl Fn(f64) -> f64, steps: usize) -> Vec<(f64, f64)> {
+        let mut l = Linker::new(LinkerConfig::default());
+        l.set_fm_valid(true);
+        let mut truth = 60_000.0;
+        let mut seed = 7u32;
+        let mut out = Vec::new();
+        for k in 0..steps {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let u = (seed >> 8) as f64 / (1u32 << 24) as f64;
+            truth += ppm(k as f64 * 2.0) * 1e-6 * 2.0 * RATE as f64;
+            let mut noise = (u - 0.5) * 6.0;
+            if k % 7 == 3 {
+                noise += if u < 0.5 { -72.0 } else { 72.0 };
+            }
+            let i = k as f64 * 2.0 * RATE as f64;
+            // (the output has moved on to the measurement, the offset with it along the FM tempo)
+            l.offset = l.offset.map(|o| l.offset_at(o, i));
+            l.pos = i;
+            let before = l.offset.map(|o| o + l.pending);
+            let mut c = corr(i, truth + noise, l.fm_rate);
+            c.confidence = 8.0;
+            l.apply(&c);
+            // (the output makes the gradual correction before the next measurement)
+            l.offset = l.offset.map(|o| o + l.slew);
+            l.slew = 0.0;
+            let now = l.offset.unwrap() + l.pending;
+            if k >= 30 {
+                out.push((now - truth, (now - before.unwrap()).abs()));
+            }
+        }
+        out
+    }
+
+    /// The FM's timing against DAB wandering by tens of ppm (03.12, A/B
+    /// listening on one station: the FM moved by up to 1.3 ms against DAB): the
+    /// offset in force follows it to a fraction of a millisecond, in small
+    /// moves, and a measurement 1.5 ms off moves nothing.
+    #[test]
+    fn follows_an_fm_timing_wandering_by_tens_of_ppm() {
+        let r = follow(|t| 30.0 + 60.0 * (std::f64::consts::TAU * t / 60.0).sin(), 300);
+        let off = r.iter().fold(0.0f64, |a, v| a.max(v.0.abs()));
+        let jump = r.iter().fold(0.0f64, |a, v| a.max(v.1));
+        assert!(off <= 16.0 && jump <= 12.0, "off by up to {off:.1} frames, moved by up to {jump:.1} at once");
+        // a steady clock: within a few frames
+        let r = follow(|_| 30.0, 120);
+        let off = r.iter().fold(0.0f64, |a, v| a.max(v.0.abs()));
+        assert!(off <= 4.0, "off by up to {off:.1} frames with a steady clock");
+    }
+
+    /// The FM's delay changed by 3 ms: two measurements agreeing move the
+    /// offset, one alone does not.
+    #[test]
+    fn a_step_of_milliseconds_needs_two_measurements() {
+        let mut l = Linker::new(LinkerConfig::default());
+        l.set_fm_valid(true);
+        let at = |l: &mut Linker, k: usize, o: f64| {
+            let i = k as f64 * 2.0 * RATE as f64;
+            l.offset = l.offset.map(|x| l.offset_at(x, i) + l.slew);
+            l.slew = 0.0;
+            l.pos = i;
+            l.apply(&corr(i, o, l.fm_rate));
+            l.offset.unwrap() + l.slew + l.pending
+        };
+        for k in 0..10 {
+            at(&mut l, k, 60_000.0);
+        }
+        assert!((at(&mut l, 10, 60_144.0) - 60_000.0).abs() < 0.5, "one measurement 3 ms off moved the offset");
+        assert!((at(&mut l, 11, 60_000.0) - 60_000.0).abs() < 0.5);
+        at(&mut l, 12, 60_144.0);
+        let o = at(&mut l, 13, 60_145.0);
+        assert!((o - 60_145.0).abs() < 1.0, "two agreeing: offset {o}");
+        assert!((l.fm_rate - 1.0).abs() < 1e-6, "a step is no tempo: {}", l.fm_rate);
+    }
+
+    /// While the quick measurement holds a wrong peak, two correlations over
+    /// 4 s agreeing move the offset (03.12: the FM held 2.2 ms off for 10 s).
+    #[test]
+    fn correlations_overrule_a_quick_measurement_on_a_wrong_peak() {
+        let mut l = Linker::new(LinkerConfig::default());
+        l.set_fm_valid(true);
+        let i = 10.0 * RATE as f64;
+        l.pos = i;
+        l.apply(&corr(i, 60_000.0, 1.0));
+        // (`track` follows it, on a wrong peak)
+        l.tracked = Some(i);
+        l.apply(&corr(i, 60_106.0, 1.0));
+        assert!(l.slew.abs() < 0.5 && l.pending == 0.0, "one correlation moved it: {} {}", l.slew, l.pending);
+        l.apply(&corr(i + 1.0, 60_105.0, 1.0));
+        assert!((l.slew - 105.0).abs() < 1.0, "slew {}", l.slew);
+    }
+
+    /// A/B listening with the FM clock wandering (30 ppm off, 40 ppm either way
+    /// within a minute and a half): FM on the right stays within a few frames of DAB.
+    #[test]
+    fn ab_listening_follows_a_wandering_fm_clock() {
+        let (_, out, _) =
+            run_tempo(2.0, 150.0, None, |t| 30.0 + 40.0 * (std::f64::consts::TAU * t as f64 / 90.0).sin(), |l, _| l.ab = true);
+        let lag = |at: usize| -> i64 {
+            let n = RATE / 2;
+            let a = &out[at * 2..(at + n) * 2];
+            let mut best = (0i64, f32::MIN);
+            for lag in -60i64..=60 {
+                let mut c = 0f32;
+                for k in (100..n - 100).step_by(2) {
+                    c += a[k * 2] * a[((k as i64 + lag) as usize) * 2 + 1];
+                }
+                if c > best.1 {
+                    best = (lag, c);
+                }
+            }
+            best.0
+        };
+        let lags: Vec<i64> = (40..148).map(|s| lag(s * RATE)).collect();
+        let worst = lags.windows(2).map(|w| (w[1] - w[0]).abs()).max().unwrap();
+        assert!(worst <= 4 && lags.iter().all(|l| l.abs() <= 12), "FM against DAB (frames), every second: {lags:?}");
+    }
+
+    /// A/B listening with an FM 65 ppm fast that drops a millisecond every
+    /// 15 s (03.12, two stations through one tuner): FM on the right is back on DAB
+    /// within about half a second of each drop and within a few frames of it otherwise.
+    #[test]
+    fn ab_listening_follows_an_fm_dropping_a_millisecond_now_and_then() {
+        FM_DROPS.with(|d| *d.borrow_mut() = Some((15.0, 48.0)));
+        let (l, out, _) = run_drift(2.0, 100.0, None, 65.0, |l, _| l.ab = true);
+        FM_DROPS.with(|d| *d.borrow_mut() = None);
+        let lag = |at: usize| -> i64 {
+            let n = RATE / 4;
+            let a = &out[at * 2..(at + n) * 2];
+            let mut best = (0i64, f32::MIN);
+            for lag in -70i64..=70 {
+                let mut c = 0f32;
+                for k in (100..n - 100).step_by(2) {
+                    c += a[k * 2] * a[((k as i64 + lag) as usize) * 2 + 1];
+                }
+                if c > best.1 {
+                    best = (lag, c);
+                }
+            }
+            best.0
+        };
+        // every quarter of a second from 30 s to 88 s: off by more than 4
+        // frames only after a drop, each time for 1 s at most
+        let lags: Vec<i64> = (120..352).map(|q| lag(q * RATE / 4)).collect();
+        let runs: Vec<usize> = lags.split(|l| l.abs() <= 4).map(|r| r.len()).filter(|&n| n > 0).collect();
+        assert!(runs.len() <= 4 && runs.iter().all(|&n| n <= 4), "FM against DAB (frames), every 0.25 s: {lags:?}\n{:?}", l.events);
     }
 
     #[test]
