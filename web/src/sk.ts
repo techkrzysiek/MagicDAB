@@ -1179,4 +1179,5 @@ export const sk = {
   tii_show_details: "Zobraziť údaje multiplexu a vysielača",
   tii_show_plot: "Zobraziť diagram TII",
   svc_split_hint: "Ťahaním zmeníte šírku, dvojklik ju obnoví",
+  log_jump_end: "Prejsť na najnovšie riadky",
 }

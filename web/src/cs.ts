@@ -1179,4 +1179,5 @@ export const cs = {
   tii_show_details: "Zobrazit údaje multiplexu a vysílače",
   tii_show_plot: "Zobrazit diagram TII",
   svc_split_hint: "Tažením změníte šířku, dvojklik ji obnoví",
+  log_jump_end: "Přejít na nejnovější řádky",
 }

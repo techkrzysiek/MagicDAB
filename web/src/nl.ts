@@ -1179,4 +1179,5 @@ export const nl = {
   tii_show_details: "Multiplex- en zendergegevens tonen",
   tii_show_plot: "TII-diagram tonen",
   svc_split_hint: "Sleep om de breedte te wijzigen, dubbelklik om te herstellen",
+  log_jump_end: "Naar de nieuwste regels",
 }

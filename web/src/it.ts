@@ -1179,4 +1179,5 @@ export const it = {
   tii_show_details: "Mostra i dati del multiplex e del trasmettitore",
   tii_show_plot: "Mostra il diagramma TII",
   svc_split_hint: "Trascina per cambiare la larghezza, doppio clic per ripristinarla",
+  log_jump_end: "Vai alle righe più recenti",
 }

@@ -1199,6 +1199,7 @@ const en = {
   tii_show_details: 'Show the multiplex and transmitter details',
   tii_show_plot: 'Show the TII diagram',
   svc_split_hint: 'Drag to change the width, double-click to reset',
+  log_jump_end: 'Go to the newest lines',
 }
 
 type Key = keyof typeof en
@@ -2389,6 +2390,7 @@ const pl: Record<Key, string> = {
   tii_show_details: 'Pokaż dane multipleksu i nadajnika',
   tii_show_plot: 'Pokaż wykres TII',
   svc_split_hint: 'Przeciągnij, by zmienić szerokość; dwuklik przywraca',
+  log_jump_end: 'Przejdź do najnowszych linii',
 }
 
 const dicts = { en, pl, de, nl, fr, cs, sk, it, es, hr, nb, da, sv, bg }

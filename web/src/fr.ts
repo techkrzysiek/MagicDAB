@@ -1180,4 +1180,5 @@ export const fr = {
   tii_show_details: "Afficher les infos du multiplex et de l'émetteur",
   tii_show_plot: "Afficher le diagramme TII",
   svc_split_hint: "Glisser pour changer la largeur, double-clic pour la rétablir",
+  log_jump_end: "Aller aux lignes les plus récentes",
 }

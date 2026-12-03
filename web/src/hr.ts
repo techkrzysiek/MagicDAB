@@ -1179,4 +1179,5 @@ export const hr = {
   tii_show_details: "Prikaži podatke multipleksa i odašiljača",
   tii_show_plot: "Prikaži TII dijagram",
   svc_split_hint: "Povucite za promjenu širine, dvoklik je vraća",
+  log_jump_end: "Idi na najnovije retke",
 }

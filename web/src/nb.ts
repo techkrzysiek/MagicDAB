@@ -1179,4 +1179,5 @@ export const nb = {
   tii_show_details: "Vis multipleks- og senderdata",
   tii_show_plot: "Vis TII-diagrammet",
   svc_split_hint: "Dra for å endre bredden, dobbeltklikk for å tilbakestille",
+  log_jump_end: "Gå til de nyeste linjene",
 }

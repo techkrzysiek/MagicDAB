@@ -1179,4 +1179,5 @@ export const de = {
   tii_show_details: "Multiplex- und Senderdaten anzeigen",
   tii_show_plot: "TII-Diagramm anzeigen",
   svc_split_hint: "Ziehen ändert die Breite, Doppelklick setzt sie zurück",
+  log_jump_end: "Zu den neuesten Zeilen",
 } as const

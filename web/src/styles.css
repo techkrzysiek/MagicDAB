@@ -40,6 +40,9 @@
   --msg-pos-bg: #dcf7ea;
   --msg-pos-text: #187a52;
   --fav: #e5487a;
+  --log-num: #0a66c2;
+  --log-str: #a0521a;
+  --log-hash-l: 40%;
   --shadow: 0 4px 18px rgba(31, 34, 48, 0.12);
   --radius: 10px;
   --rail: 84px;
@@ -85,6 +88,9 @@
   --fav: #ff6f9a;
   --shadow: 0 4px 22px rgba(0, 0, 0, 0.55);
   color-scheme: dark;
+  --log-num: #79c0ff;
+  --log-str: #e3b27a;
+  --log-hash-l: 70%;
 }
 
 * {
@@ -3102,12 +3108,93 @@ table.table {
   user-select: text;
 }
 
-.log-view .WARN {
-  color: var(--sig-mid);
+.log-view .lg-line.WARN {
+  background: color-mix(in srgb, var(--sig-mid) 10%, transparent);
 }
 
-.log-view .ERROR {
+.log-view .lg-line.ERROR {
+  background: color-mix(in srgb, var(--sig-low) 12%, transparent);
+}
+
+.log-view .lg-time {
+  color: var(--text-secondary);
+}
+
+.log-view .lg-level {
+  color: var(--text-secondary);
+}
+
+.log-view .lg-level.INFO {
+  color: var(--sig-good);
+}
+
+.log-view .lg-level.WARN {
+  color: var(--sig-mid);
+  font-weight: 600;
+}
+
+.log-view .lg-level.ERROR {
   color: var(--sig-low);
+  font-weight: 600;
+}
+
+.log-view .lg-target {
+  color: var(--badge-text);
+}
+
+.log-view .lg-ip,
+.log-view .lg-client {
+  color: hsl(var(--h) 75% var(--log-hash-l));
+  font-weight: 600;
+}
+
+.log-view .lg-url {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.log-view .lg-num {
+  color: var(--log-num);
+}
+
+.log-view .lg-freq,
+.log-view .lg-chan {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.log-view .lg-quote {
+  color: var(--log-str);
+}
+
+.log-view .lg-bad {
+  color: var(--sig-low);
+}
+
+.log-view .lg-good {
+  color: var(--sig-good);
+}
+
+.log-jump {
+  position: sticky;
+  bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 6px 0 0 auto;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--accent);
+  color: var(--btn-primary-text);
+  font: inherit;
+  cursor: pointer;
+  box-shadow: var(--shadow);
+}
+
+.log-jump svg {
+  width: 14px;
+  height: 14px;
 }
 
 .empty {
