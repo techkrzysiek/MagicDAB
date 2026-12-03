@@ -58,6 +58,8 @@ fn main() {
                 i += 1;
             }
             "--only" => only = true,
+            // the more sensitive demodulation (the setting of the server)
+            "--sensitive" => magicdab_dab::ofdm::set_sensitive(true),
             "--window" => {
                 window = Some((args[i + 1].parse().unwrap(), args[i + 2].parse().unwrap()));
                 i += 2;
@@ -161,6 +163,8 @@ fn main() {
     let mut last_signal = None;
     // (the mean SNR of the recording, while synchronised)
     let (mut snr_sum, mut snr_n) = (0f64, 0u32);
+    // FIB counters (total, errors, recovered) at the start and the end of --window
+    let mut fib_win: (Option<(u64, u64, u64)>, Option<(u64, u64, u64)>) = (None, None);
     let mut tii_hist: BTreeMap<(u8, u8), (u32, f32)> = BTreeMap::new();
     // own SNR from TII next to the multiplex SNR, per code: (n, sum own, sum mux)
     let mut tii_snr: BTreeMap<(u8, u8), (u32, f64, f64)> = BTreeMap::new();
@@ -190,6 +194,16 @@ fn main() {
                     if s.synced {
                         snr_sum += s.snr as f64;
                         snr_n += 1;
+                    }
+                    if let Some(w) = window {
+                        let t = s.frames as f64 * 0.096;
+                        let c = (s.fib_total, s.fib_errors, s.fib_recovered);
+                        if t >= w.0 && fib_win.0.is_none() {
+                            fib_win.0 = Some(c);
+                        }
+                        if t <= w.1 {
+                            fib_win.1 = Some(c);
+                        }
                     }
                     last_signal = Some(s)
                 }
@@ -479,6 +493,9 @@ fn main() {
     }
     println!("X-PAD MOT objects: {slides}");
     // statistics in a signal time window (frames of 96 ms)
+    if let (Some(w), (Some(a), Some(b))) = (window, fib_win) {
+        println!("window {:.0}-{:.0}s FIBs {} errors {} recovered {}", w.0, w.1, b.0 - a.0, b.1 - a.1, b.2 - a.2);
+    }
     if let Some(w) = window {
         let in_win: Vec<_> = stat_series.iter().filter(|(f, _)| (*f as f64 * 0.096) >= w.0 && (*f as f64 * 0.096) <= w.1).collect();
         if let (Some(a), Some(b)) = (in_win.first(), in_win.last()) {

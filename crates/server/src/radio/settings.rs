@@ -347,6 +347,13 @@ impl Radio {
             self.rx.send(RxCommand::BackgroundPad(v));
             self.slots_background_pad(v);
         }
+        if let Some(v) = s.get("sensitiveDemod").and_then(|v| v.as_bool()) {
+            if v != self.settings.sensitive_demod {
+                log::info!("more sensitive demodulation {}", if v { "on" } else { "off" });
+            }
+            self.settings.sensitive_demod = v;
+            magicdab_dab::ofdm::set_sensitive(v);
+        }
         if let Some(v) = s.get("listenerMultiplex").and_then(|v| v.as_bool()) {
             self.settings.listener_multiplex = v;
         }

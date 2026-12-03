@@ -558,6 +558,8 @@ export const fr = {
   no_slide: "Pas d'image",
   background_pad: "Décoder le DLS et les images de tous les services en arrière-plan",
   set_background_pad_hint: "Décode tout le multiplex en permanence.",
+  sensitive_demod: "Démodulateur plus sensible (expérimental)",
+  set_sensitive_demod_hint: "Apprend la dérive d'horloge du tuner à partir des données, pondère chaque porteuse par son propre bruit et calcule exactement les bits souples : environ 0,3 à 0,5 dB de mieux sur un signal faible, pour environ un cinquième de charge processeur en plus.",
   epg_empty: "Aucune information de programme reçue pour l'instant (SPI EPG).",
   programmes: "programmes",
   current_mux: "actuel",

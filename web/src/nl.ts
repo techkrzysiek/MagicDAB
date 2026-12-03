@@ -558,6 +558,8 @@ export const nl = {
   no_slide: "Geen slide",
   background_pad: "DLS en slides van alle diensten op de achtergrond decoderen",
   set_background_pad_hint: "Decodeert voortdurend de hele multiplex.",
+  sensitive_demod: "Gevoeliger demodulator (experimenteel)",
+  set_sensitive_demod_hint: "Leert de klokafwijking van de tuner uit de data, weegt elke draaggolf met zijn eigen ruis en berekent de soft bits exact: ongeveer 0,3 tot 0,5 dB beter bij een zwak signaal, voor ongeveer een vijfde meer processorbelasting.",
   epg_empty: "Nog geen programma-informatie ontvangen (SPI EPG).",
   programmes: "programma's",
   current_mux: "huidig",

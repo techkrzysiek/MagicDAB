@@ -558,6 +558,8 @@ export const nb = {
   no_slide: "Ingen bilde",
   background_pad: "Dekod DLS og bilder fra alle tjenester i bakgrunnen",
   set_background_pad_hint: "Dekoder hele multipleksen hele tiden.",
+  sensitive_demod: "Mer følsom demodulator (eksperimentell)",
+  set_sensitive_demod_hint: "Lærer tunerens klokkeavvik fra dataene, vekter hver bærebølge med sin egen støy og beregner soft bits nøyaktig: omtrent 0,3 til 0,5 dB bedre ved svakt signal, mot omtrent en femtedel mer arbeid for prosessoren.",
   epg_empty: "Ingen programinformasjon mottatt ennå (SPI EPG).",
   programmes: "programmer",
   current_mux: "gjeldende",

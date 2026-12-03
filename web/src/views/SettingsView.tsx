@@ -29,7 +29,7 @@ const PUBLIC_TABS: Tab[] = ['api', 'fm']
 /** Where each field of the draft is (a mark on the tab with changes). */
 const TAB_OF: Record<string, Tab> = {
   stationName: 'station', description: 'station', location: 'station', gps: 'station', deadZone: 'station', backgroundImage: 'station', serverMap: 'station', sourceUrl: 'station', openBrowser: 'station',
-  device: 'receiver', ppm: 'receiver', lockChannel: 'receiver', lockService: 'receiver', channelMaps: 'receiver', etiDelayMs: 'receiver', listenerMultiplex: 'receiver', listenerMultiplexLimit: 'receiver', idleScan: 'receiver', maxServices: 'receiver', streams: 'receiver', backgroundPad: 'receiver', monitorAll: 'receiver', apiPublicRead: 'api', spi: 'receiver', opusBitrate: 'receiver',
+  device: 'receiver', ppm: 'receiver', lockChannel: 'receiver', lockService: 'receiver', channelMaps: 'receiver', etiDelayMs: 'receiver', listenerMultiplex: 'receiver', listenerMultiplexLimit: 'receiver', idleScan: 'receiver', maxServices: 'receiver', streams: 'receiver', backgroundPad: 'receiver', sensitiveDemod: 'receiver', monitorAll: 'receiver', apiPublicRead: 'api', spi: 'receiver', opusBitrate: 'receiver',
   fmEnabled: 'fm', fmPort: 'fm', fmAudio: 'fm', fmAntennas: 'fm', linkingEnabled: 'fm', linkingMatchLevel: 'fm',
   tiiMode: 'tii', tiiLog: 'tii',
   internet: 'internet', radioVis: 'internet', discordWebhooks: 'internet', chatEnabled: 'internet', noIndex: 'internet', updateUrl: 'internet', updateAuto: 'internet',
@@ -510,6 +510,7 @@ function Receiver() {
   const [maxServices, setMaxServices] = useField('maxServices', s?.maxServices ?? 8)
   const [etiDelay, setEtiDelay] = useField('etiDelayMs', s?.etiDelayMs ?? 1000)
   const [bgPad, setBgPad] = useField('backgroundPad', s?.backgroundPad ?? true)
+  const [sensitive, setSensitive] = useField('sensitiveDemod', s?.sensitiveDemod ?? false)
   const [monitorAll, setMonitorAll] = useField('monitorAll', s?.monitorAll ?? false)
   const [spi, setSpi] = useField('spi', s?.spi ?? true)
   const [opus, setOpus] = useField('opusBitrate', s?.opusBitrate ?? 192000)
@@ -719,6 +720,9 @@ function Receiver() {
         </Row>
         <Row label={t('background_pad')} hint={t('set_background_pad_hint')}>
           <Toggle checked={bgPad} onChange={setBgPad} />
+        </Row>
+        <Row label={t('sensitive_demod')} hint={t('set_sensitive_demod_hint')}>
+          <Toggle checked={sensitive} onChange={setSensitive} />
         </Row>
         <Row label={t('monitor_all')} hint={t('set_monitor_all_hint')}>
           <Toggle checked={monitorAll} onChange={setMonitorAll} />

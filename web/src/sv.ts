@@ -558,6 +558,8 @@ export const sv = {
   no_slide: "Ingen bild",
   background_pad: "Avkoda DLS och bilder från alla tjänster i bakgrunden",
   set_background_pad_hint: "Avkodar hela multiplexen hela tiden.",
+  sensitive_demod: "Känsligare demodulator (experimentell)",
+  set_sensitive_demod_hint: "Lär sig tunerns klockavvikelse ur data, viktar varje bärvåg med dess eget brus och beräknar mjuka bitar exakt: ungefär 0,3 till 0,5 dB bättre vid svag signal, mot ungefär en femtedel mer arbete för processorn.",
   epg_empty: "Ingen programinformation mottagen ännu (SPI EPG).",
   programmes: "program",
   current_mux: "aktuell",

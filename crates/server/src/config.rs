@@ -159,6 +159,9 @@ pub struct Settings {
     pub radio_vis: bool,
     /// Decode DLS and slideshow of all services in the background.
     pub background_pad: bool,
+    /// The more sensitive demodulation (magicdab_dab::ofdm::set_sensitive):
+    /// about 0.3 to 0.5 dB on weak signals, a fifth more work. Off by default.
+    pub sensitive_demod: bool,
     /// The computer was checked for background_pad (Store::load): too slow
     /// for it, it was turned off once; the admin may turn it on again.
     #[serde(default)]
@@ -398,6 +401,7 @@ impl Default for Settings {
             internet: true,
             radio_vis: true,
             background_pad: true,
+            sensitive_demod: false,
             background_pad_checked: false,
             monitor_all: false,
             api_public_read: false,

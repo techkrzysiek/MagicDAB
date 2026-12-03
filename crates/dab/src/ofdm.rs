@@ -403,6 +403,20 @@ pub struct OfdmDemodulator {
     /// Smoothed power delay profile (aligned to the FFT window).
     pdp: Vec<f32>,
     pdp_frames: u32,
+    /// Timing drift from symbol to symbol (radians per carrier and symbol,
+    /// the sample clock against the transmitter's), learnt from the data
+    /// symbols of coherent detection, and how many frames it is learnt from.
+    trate: f32,
+    trate_frames: u32,
+    /// Frames in a row whose drift was far from the one learnt.
+    trate_far: u32,
+    /// Coherent outputs with their decided phases taken off (timing_residual).
+    resid: Vec<Complex32>,
+    /// Null symbol power of every carrier, averaged over frames, and the noise
+    /// power of every carrier made of it (the shape across the band at the
+    /// level of `noise_power`: interference or a filter edge on some carriers).
+    cnoise: Vec<f32>,
+    s2c: Vec<f32>,
     /// Window shift applied after the current frame (keeps `pdp` aligned).
     pdp_shift: i32,
     /// Power delay profile shown in the signal view: of every frame (`pdp`
@@ -495,6 +509,12 @@ impl OfdmDemodulator {
             null_noise: vec![Complex32::new(0.0, 0.0); T_U],
             pdp: vec![0.0; T_U],
             pdp_frames: 0,
+            trate: 0.0,
+            trate_frames: 0,
+            trate_far: 0,
+            resid: vec![Complex32::new(0.0, 0.0); T_U],
+            cnoise: vec![0.0; T_U],
+            s2c: vec![0.0; T_U],
             pdp_shift: 0,
             view_pdp: vec![0.0; T_U],
             view_frames: 0,
@@ -977,6 +997,31 @@ impl OfdmDemodulator {
         } else {
             self.noise_power += (noise_pw - self.noise_power) * 0.2;
         }
+        if carrier_noise() && null_valid {
+            let first = self.cnoise[self.active[0]] <= 0.0;
+            for &b in &self.active {
+                let p = self.null_noise[b].norm_sqr();
+                self.cnoise[b] = if first { p } else { self.cnoise[b] + (p - self.cnoise[b]) * 0.1 };
+            }
+            // median of the neighbours (TII carriers of the null symbol are few)
+            let n = self.active.len();
+            let mut all: Vec<f32> = self.active.iter().map(|&b| self.cnoise[b]).collect();
+            let mut w = Vec::with_capacity(2 * CNOISE_SPAN + 1);
+            let mut local = vec![0f32; n];
+            for (i, v) in local.iter_mut().enumerate() {
+                w.clear();
+                w.extend_from_slice(&all[i.saturating_sub(CNOISE_SPAN)..(i + CNOISE_SPAN + 1).min(n)]);
+                let m = w.len() / 2;
+                w.select_nth_unstable_by(m, |a, b| a.total_cmp(b));
+                *v = w[m];
+            }
+            let mid = n / 2;
+            all.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+            let scale = if all[mid] > 0.0 { self.noise_power / all[mid] } else { 0.0 };
+            for (i, &b) in self.active.iter().enumerate() {
+                self.s2c[b] = (local[i] * scale).max(0.25 * self.noise_power);
+            }
+        }
         if self.carrier_power[self.active[0]] <= 0.0 {
             for &b in &self.active {
                 self.carrier_power[b] = self.symbols[0][b].norm_sqr();
@@ -993,6 +1038,10 @@ impl OfdmDemodulator {
             }
         }
         let mut theta = 0f32;
+        // timing within the frame (coherent detection): the drift learnt from
+        // the data symbols of the frames before, and what this frame measures
+        let dd = coherent && dd_timing();
+        let mut rates: Vec<f32> = Vec::new();
         self.prof.chest += t_chest.elapsed();
         let t_symbols = Instant::now();
         let fft_symbols = self.prof.fft;
@@ -1037,9 +1086,16 @@ impl OfdmDemodulator {
             let cur = l & 1;
             let prev = cur ^ 1;
             self.fft_window(at(T_NULL + l * T_S + T_G - adv), cur);
-            if self.sro && self.sro_slope != 0.0 {
-                // (the drift since the phase reference symbol, whose timing the frame has)
-                derotate(&mut self.symbols[cur], &self.active, -self.sro_slope * l as f32);
+            // (the drift since the phase reference symbol, whose timing the frame has)
+            let applied = if dd {
+                self.trate * l as f32
+            } else if self.sro {
+                self.sro_slope * l as f32
+            } else {
+                0.0
+            };
+            if applied != 0.0 {
+                derotate(&mut self.symbols[cur], &self.active, -applied);
             }
             let (a, b) = self.symbols.split_at(1);
             let (ycur, yprev) = if cur == 1 { (&b[0], &a[0]) } else { (&a[0], &b[0]) };
@@ -1062,6 +1118,11 @@ impl OfdmDemodulator {
                     let rot = Complex32::from_polar(1.0, -theta);
                     for &bin in &self.active {
                         self.ccur[bin] *= rot;
+                    }
+                    if dd {
+                        if let Some(m) = timing_residual(&self.ccur, &self.active, &mut self.resid) {
+                            rates.push((applied + m) / l as f32);
+                        }
                     }
                     std::mem::swap(&mut self.cprev, &mut self.ccur);
                 }
@@ -1167,6 +1228,11 @@ impl OfdmDemodulator {
                 for &bin in &self.active {
                     self.ccur[bin] *= rot;
                 }
+                if dd {
+                    if let Some(m) = timing_residual(&self.ccur, &self.active, &mut self.resid) {
+                        rates.push((applied + m) / l as f32);
+                    }
+                }
                 let s2 = self.noise_power;
                 for &bin in &self.active {
                     let p = &mut self.carrier_power[bin];
@@ -1188,34 +1254,38 @@ impl OfdmDemodulator {
                 // feeding confident garbage to the Viterbi decoder.
                 let rho = rho_coh.max(rho_diff);
                 let trust = ((rho - 0.06) / 0.06).clamp(0.0, 1.0);
+                let cn = carrier_noise() && self.s2c[self.active[0]] > 0.0;
                 if use_coh {
                     self.coherent_symbols += 1;
-                    let g = soft_gain() * 2.0 / s2 * trust;
+                    let exact = exact_llr();
+                    let comb = |x: f32, y: f32| if exact { max_star(x, y) } else { x.max(y) };
+                    let g = soft_gain() * trust;
                     let pp = (l - 1) & 1;
                     for &(n, bin) in &self.deinterleave {
+                        // log-likelihoods of the phases: the projections times 2 / noise
+                        let k = 2.0 / if cn { self.s2c[bin] } else { s2 };
                         let cc = self.ccur[bin];
-                        let b = [proj(cc, pp ^ 1), proj(cc, (pp ^ 1) + 2), proj(cc, (pp ^ 1) + 4), proj(cc, (pp ^ 1) + 6)];
-                        // best metric for the phase steps of 45, 135, 225 and 315 degrees
-                        let mut best = [f32::NEG_INFINITY; 4];
+                        let b = [proj(cc, pp ^ 1), proj(cc, (pp ^ 1) + 2), proj(cc, (pp ^ 1) + 4), proj(cc, (pp ^ 1) + 6)].map(|v| v * k);
+                        // log-likelihood of the phase steps of 45, 135, 225 and 315
+                        // degrees: summed over the phases of the previous symbol (or
+                        // its largest term, MAGICDAB_EXACTLLR=0)
+                        let mut step = [f32::NEG_INFINITY; 4];
                         if l == 1 {
                             let i0 = (self.prs_m[bin] >> 1) as usize;
-                            for (di, m) in best.iter_mut().enumerate() {
+                            for (di, m) in step.iter_mut().enumerate() {
                                 *m = b[(i0 + di) & 3];
                             }
                         } else {
                             let cp = self.cprev[bin];
-                            let a = [proj(cp, pp), proj(cp, pp + 2), proj(cp, pp + 4), proj(cp, pp + 6)];
+                            let a = [proj(cp, pp), proj(cp, pp + 2), proj(cp, pp + 4), proj(cp, pp + 6)].map(|v| v * k);
                             for (i, &ai) in a.iter().enumerate() {
-                                for (di, m) in best.iter_mut().enumerate() {
-                                    let v = ai + b[(i + di + pp) & 3];
-                                    if v > *m {
-                                        *m = v;
-                                    }
+                                for (di, m) in step.iter_mut().enumerate() {
+                                    *m = comb(*m, ai + b[(i + di + pp) & 3]);
                                 }
                             }
                         }
-                        let llr_i = best[0].max(best[3]) - best[1].max(best[2]);
-                        let llr_q = best[0].max(best[1]) - best[2].max(best[3]);
+                        let llr_i = comb(step[0], step[3]) - comb(step[1], step[2]);
+                        let llr_q = comb(step[0], step[1]) - comb(step[2], step[3]);
                         out[n] = (llr_i * g).clamp(-127.0, 127.0).round() as i8;
                         out[n + K] = (llr_q * g).clamp(-127.0, 127.0).round() as i8;
                     }
@@ -1275,6 +1345,30 @@ impl OfdmDemodulator {
                 }
             }
             let _ = prev;
+        }
+        if dd && rates.len() >= 3 {
+            // the drift of this frame: the median of its symbols' (the timing of
+            // the phase reference symbol is the frame's), into the average; once
+            // learnt, a frame far off is noise, unless frames keep saying so
+            let mid = rates.len() / 2;
+            rates.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+            let r = rates[mid];
+            let far = self.trate_frames >= DD_SETTLED && (r - self.trate).abs() > DD_GATE;
+            self.trate_far = if far { self.trate_far + 1 } else { 0 };
+            if self.trate_far >= DD_SETTLED {
+                // (another clock, e.g. another tuner: learnt anew)
+                self.trate_frames = 0;
+                self.trate_far = 0;
+            }
+            if !far {
+                let a = (1.0 / (self.trate_frames + 1) as f32).max(DD_RATE_ALPHA);
+                self.trate = (self.trate + (r - self.trate) * a).clamp(-DD_RATE_MAX, DD_RATE_MAX);
+                self.trate_frames = self.trate_frames.saturating_add(1);
+            }
+            if std::env::var("DDLOG").is_ok() && self.trate_frames % 25 == 0 {
+                let ppm = |x: f32| x / (2.0 * PI * T_S as f32 * 1e-6 / T_U as f32);
+                eprintln!("frame {} drift {:+.2} ppm (this frame {:+.2})", self.trate_frames, ppm(self.trate), ppm(r));
+            }
         }
         self.prof.symbols += t_symbols.elapsed().saturating_sub(self.prof.fft - fft_symbols);
         let t_tail = Instant::now();
@@ -1404,10 +1498,138 @@ fn soft_gain() -> f32 {
     *V.get_or_init(|| std::env::var("MAGICDAB_SOFTGAIN").ok().and_then(|v| v.parse().ok()).unwrap_or(8.0))
 }
 
+/// Timing error of the coherently detected symbol `ccur`: the phase that
+/// grows with the carrier number (radians per carrier). The fourth power of
+/// every carrier takes off its QPSK phase; carriers 256 apart measure the
+/// growth precisely, 32 apart without ambiguity. None without a clear answer
+/// (noise only).
+fn timing_residual(ccur: &[Complex32], active: &[usize], resid: &mut [Complex32]) -> Option<f32> {
+    for &b in active {
+        let c = ccur[b];
+        let a = c.norm();
+        resid[b] = if a > 0.0 {
+            let c2 = c * c;
+            c2 * c2 / (a * a * a)
+        } else {
+            Complex32::new(0.0, 0.0)
+        };
+    }
+    let slope = |d: i32| -> (f32, f32) {
+        let (mut acc, mut mag) = (Complex32::new(0.0, 0.0), 0f32);
+        let n = active.len();
+        for i in 0..n {
+            // (`active` in carrier order: d carriers on, one more across carrier 0)
+            for j in [i + d as usize, i + d as usize - 1] {
+                if j < n && carrier_of(active[j]) - carrier_of(active[i]) == d {
+                    let p = resid[active[j]] * resid[active[i]].conj();
+                    acc += p;
+                    mag += p.norm();
+                    break;
+                }
+            }
+        }
+        (acc.arg() / (4 * d) as f32, if mag > 0.0 { acc.norm() / mag } else { 0.0 })
+    };
+    let (coarse, q) = slope(32);
+    let (fine, _) = slope(256);
+    if q < 0.1 {
+        return None;
+    }
+    // (the fine measurement is ambiguous by a quarter turn over 256 carriers:
+    // the coarse one picks the turn, if it clearly does)
+    let step = std::f32::consts::FRAC_PI_2 / 256.0;
+    let turns = ((coarse - fine) / step).round();
+    if (coarse - fine - turns * step).abs() > 0.25 * step {
+        return None;
+    }
+    Some(fine + step * turns)
+}
+
+/// The more sensitive demodulation (off by default, a setting): the sample
+/// clock drift learnt from the data symbols, soft bits from summed
+/// likelihoods, every carrier weighed by its own noise, a cleaner channel
+/// estimate. About 0.3 to 0.5 dB more sensitive, a fifth more work for the
+/// demodulator. MAGICDAB_DDTIMING, MAGICDAB_EXACTLLR, MAGICDAB_CNOISE and
+/// MAGICDAB_CHESTTH set each part apart (comparisons).
+static SENSITIVE: AtomicBool = AtomicBool::new(false);
+
+/// Turns the more sensitive demodulation on or off (from the next frame).
+pub fn set_sensitive(on: bool) {
+    SENSITIVE.store(on, Ordering::Relaxed);
+}
+
+pub fn sensitive() -> bool {
+    SENSITIVE.load(Ordering::Relaxed)
+}
+
+/// A switch from the environment (comparisons), else the setting.
+fn env_or_sensitive(name: &'static str, cell: &'static std::sync::OnceLock<Option<bool>>) -> bool {
+    cell.get_or_init(|| std::env::var(name).ok().map(|v| v != "0")).unwrap_or_else(sensitive)
+}
+
+/// Weight of a frame in the drift learnt from the data symbols, and the
+/// largest drift (about 150 ppm of the sample clock). (Correcting within the
+/// frame what one symbol measured made it worse on fading signals: decisions
+/// in a fade are wrong.)
+const DD_RATE_ALPHA: f32 = 0.1;
+/// Frames after which the drift counts as learnt, and how far off (3 ppm) a
+/// frame's own then is ignored.
+const DD_SETTLED: u32 = 20;
+const DD_GATE: f32 = 2.0 * PI * T_S as f32 * 3e-6 / T_U as f32;
+const DD_RATE_MAX: f32 = 2.0 * PI * T_S as f32 * 150e-6 / T_U as f32;
+
+/// The timing within a frame from the drift learnt from the data symbols (off:
+/// from the clock estimate, which corrects only from 20 ppm).
+fn dd_timing() -> bool {
+    static V: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    env_or_sensitive("MAGICDAB_DDTIMING", &V)
+}
+
+/// Neighbours on each side whose null symbol power makes a carrier's noise.
+const CNOISE_SPAN: usize = 24;
+
+/// Soft bits scaled by the noise of every carrier instead of the noise of the
+/// whole band.
+fn carrier_noise() -> bool {
+    static V: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    env_or_sensitive("MAGICDAB_CNOISE", &V)
+}
+
+/// Soft bits of coherent detection from the sums of the likelihoods (off: from
+/// the largest terms).
+fn exact_llr() -> bool {
+    static V: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    env_or_sensitive("MAGICDAB_EXACTLLR", &V)
+}
+
+/// ln(e^a + e^b), with the correction term ln(1 + e^-d) from a table.
+fn max_star(a: f32, b: f32) -> f32 {
+    use std::sync::OnceLock;
+    static T: OnceLock<[f32; 65]> = OnceLock::new();
+    let t = T.get_or_init(|| std::array::from_fn(|i| (1.0 + (-(i as f32) / 8.0).exp()).ln()));
+    let (m, d) = if a > b { (a, a - b) } else { (b, b - a) };
+    if d.is_nan() || d >= 8.0 {
+        return m;
+    }
+    let x = d * 8.0;
+    let i = x as usize;
+    m + t[i] + (t[i + 1] - t[i]) * (x - i as f32)
+}
+
+/// Carrier number of an FFT bin.
+fn carrier_of(bin: usize) -> i32 {
+    if bin >= T_U / 2 {
+        bin as i32 - T_U as i32
+    } else {
+        bin as i32
+    }
+}
+
+/// Taps of the channel estimate kept from this multiple of the noise floor.
 fn chest_th() -> f32 {
     use std::sync::OnceLock;
-    static V: OnceLock<f32> = OnceLock::new();
-    *V.get_or_init(|| std::env::var("MAGICDAB_CHESTTH").ok().and_then(|v| v.parse().ok()).unwrap_or(3.0))
+    static V: OnceLock<Option<f32>> = OnceLock::new();
+    V.get_or_init(|| std::env::var("MAGICDAB_CHESTTH").ok().and_then(|v| v.parse().ok())).unwrap_or(if sensitive() { 10.0 } else { 3.0 })
 }
 
 /// MAGICDAB_ALL_SYMBOLS=1: every MSC symbol demodulated (comparisons).
@@ -1740,5 +1962,67 @@ mod window_tests {
             }
             assert_eq!(best_window_shift(&pdp, noise), old_shift(&pdp, noise), "case {case}");
         }
+    }
+}
+
+#[cfg(test)]
+mod soft_bit_tests {
+    use super::*;
+
+    #[test]
+    fn max_star_is_the_log_of_the_sum() {
+        for &(a, b) in &[(0.0f32, 0.0f32), (1.0, -1.0), (-3.2, 2.5), (10.0, 9.9), (5.0, -5.0), (0.3, 7.9), (-20.0, 1.0)] {
+            let exact = (a.exp() + b.exp()).ln();
+            assert!((max_star(a, b) - exact).abs() < 0.005, "{a} {b}: {} vs {exact}", max_star(a, b));
+        }
+        assert_eq!(max_star(f32::NEG_INFINITY, 2.0), 2.0);
+    }
+
+    /// QPSK carriers of symbol `l` with a phase growing by `slope` per carrier
+    /// (a timing error) and noise: the slope is measured from the decisions.
+    fn measured(slope: f32, l: usize, noise: f32) -> Option<f32> {
+        let active: Vec<usize> = carriers().map(carrier_bin).collect();
+        let mut ccur = vec![Complex32::new(0.0, 0.0); T_U];
+        let mut resid = vec![Complex32::new(0.0, 0.0); T_U];
+        let mut seed = 0x9e37_79b9u32;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32
+        };
+        let base = if l & 1 == 1 { std::f32::consts::FRAC_PI_4 } else { 0.0 };
+        for &b in &active {
+            let k = carrier_of(b) as f32;
+            let q = (rnd() * 4.0).floor() * std::f32::consts::FRAC_PI_2;
+            let n = Complex32::new(rnd() - 0.5, rnd() - 0.5) * noise;
+            ccur[b] = Complex32::from_polar(1.0, base + q + slope * k) + n;
+        }
+        timing_residual(&ccur, &active, &mut resid)
+    }
+
+    #[test]
+    fn a_timing_error_is_measured_from_the_decided_symbols() {
+        // 0.5 ppm of the sample clock over 40 symbols, and more
+        for &slope in &[0.0f32, 1.6e-4, -1.6e-4, 1.5e-3, -2.5e-3, 1.0e-2] {
+            for l in [2usize, 3] {
+                let m = measured(slope, l, 0.6).expect("measured");
+                assert!((m - slope).abs() < 2e-5, "slope {slope} symbol {l}: measured {m}");
+            }
+        }
+    }
+
+    #[test]
+    fn noise_alone_gives_no_timing() {
+        let active: Vec<usize> = carriers().map(carrier_bin).collect();
+        let mut seed = 7u32;
+        let ccur: Vec<Complex32> = (0..T_U)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                Complex32::from_polar(1.0, (seed >> 8) as f32 / (1u32 << 24) as f32 * std::f32::consts::TAU)
+            })
+            .collect();
+        let mut resid = vec![Complex32::new(0.0, 0.0); T_U];
+        assert!(timing_residual(&ccur, &active, &mut resid).is_none());
     }
 }

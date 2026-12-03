@@ -558,6 +558,8 @@ export const cs = {
   no_slide: "Žádný obrázek",
   background_pad: "Dekódovat DLS a obrázky všech služeb na pozadí",
   set_background_pad_hint: "Dekóduje celý multiplex pořád.",
+  sensitive_demod: "Citlivější demodulátor (experimentální)",
+  set_sensitive_demod_hint: "Učí se odchylku hodin tuneru z dat, váží každou nosnou jejím vlastním šumem a počítá měkké bity přesně: asi o 0,3 až 0,5 dB lépe při slabém signálu, za cenu asi o pětinu větší zátěže procesoru.",
   epg_empty: "Zatím nepřišly žádné informace o pořadech (SPI EPG).",
   programmes: "pořady",
   current_mux: "aktuální",

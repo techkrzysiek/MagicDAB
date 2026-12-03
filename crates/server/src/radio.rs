@@ -602,6 +602,7 @@ impl Radio {
         rx.send(RxCommand::TiiMode(settings.tii_mode));
         rx.send(RxCommand::DataServices(settings.spi));
         rx.send(RxCommand::BackgroundPad(settings.background_pad));
+        magicdab_dab::ofdm::set_sensitive(settings.sensitive_demod);
         let spi = SpiStore::load(&data_dir);
         let changes = ChangeTracker::load(&data_dir);
         let slide_cache = load_slide_cache(&data_dir);

@@ -558,6 +558,8 @@ export const hr = {
   no_slide: "Nema slike",
   background_pad: "Dekodiraj DLS i slike svih usluga u pozadini",
   set_background_pad_hint: "Stalno dekodira cijeli multipleks.",
+  sensitive_demod: "Osjetljiviji demodulator (eksperimentalno)",
+  set_sensitive_demod_hint: "Uči odstupanje takta tunera iz podataka, svaki nosilac važe njegovim vlastitim šumom i točno računa meke bitove: oko 0,3 do 0,5 dB bolje uz slab signal, uz oko petinu više rada procesora.",
   epg_empty: "Još nisu primljene informacije o programu (SPI EPG).",
   programmes: "emisije",
   current_mux: "trenutni",

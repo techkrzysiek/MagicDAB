@@ -558,6 +558,8 @@ export const es = {
   no_slide: "Ninguna imagen",
   background_pad: "Decodificar DLS e imágenes de todos los servicios en segundo plano",
   set_background_pad_hint: "Decodifica todo el múltiplex todo el tiempo.",
+  sensitive_demod: "Demodulador más sensible (experimental)",
+  set_sensitive_demod_hint: "Aprende la deriva del reloj del sintonizador a partir de los datos, pondera cada portadora por su propio ruido y calcula los bits blandos con exactitud: unos 0,3 a 0,5 dB mejor con señal débil, a cambio de alrededor de una quinta parte más de carga del procesador.",
   epg_empty: "Aún no se ha recibido información de programas (SPI EPG).",
   programmes: "programas",
   current_mux: "actual",

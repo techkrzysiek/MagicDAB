@@ -546,6 +546,8 @@ export const de = {
   no_slide: "Keine Slideshow",
   background_pad: "DLS und Slideshows aller Sender im Hintergrund dekodieren",
   set_background_pad_hint: "Dekodiert ständig den ganzen Multiplex.",
+  sensitive_demod: "Empfindlicherer Demodulator (experimentell)",
+  set_sensitive_demod_hint: "Lernt die Taktabweichung des Tuners aus den Daten, gewichtet jeden Träger mit seinem eigenen Rauschen und berechnet die Soft-Bits genau: etwa 0,3 bis 0,5 dB besser bei schwachem Signal, etwa ein Fünftel mehr Prozessorlast.",
   epg_empty: "Noch keine Programminformationen empfangen (SPI-EPG).",
   programmes: "Sendungen",
   current_mux: "aktuell",
