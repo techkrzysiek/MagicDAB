@@ -359,6 +359,11 @@ impl Hub {
         let ticket: String = rand::random::<[u8; 16]>().iter().map(|b| format!("{b:02x}")).collect();
         let mut t = self.tickets.lock();
         t.retain(|_, (_, _, since)| since.elapsed() < TICKET_FOR);
+        // (anyone may ask for carousel tickets: not without end)
+        while t.len() >= 512 {
+            let Some(oldest) = t.iter().min_by_key(|(_, (_, _, since))| *since).map(|(k, _)| k.clone()) else { break };
+            t.remove(&oldest);
+        }
         t.insert(ticket.clone(), (what.to_string(), name.to_string(), Instant::now()));
         ticket
     }

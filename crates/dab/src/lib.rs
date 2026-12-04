@@ -5,6 +5,7 @@
 //! labels, slideshows and transmitter identification.
 
 pub mod audio;
+pub mod carousel;
 pub mod charset;
 pub mod consts;
 pub mod crc;

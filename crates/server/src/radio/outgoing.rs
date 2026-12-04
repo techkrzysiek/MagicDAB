@@ -457,7 +457,7 @@ pub(super) fn data_progress_json(channel: Option<&str>, ens: &Ensemble, progress
         .iter()
         .map(|((sid, scid), (ua, p, _, list))| {
             let label = ens.services.get(sid).and_then(|s| s.label.as_ref()).map(|l| l.text.clone());
-            let mut v = json!({"sid": format!("{sid:X}"), "scid": scid, "ua": ua, "label": label, "objects": p.objects, "objectsDone": p.objects_done, "bytes": p.bytes, "bytesDone": p.bytes_done, "segments": p.segments, "segmentsTotal": p.segments_total});
+            let mut v = json!({"sid": format!("{sid:X}"), "scid": scid, "ua": ua, "label": label, "objects": p.objects, "objectsDone": p.objects_done, "bytes": p.bytes, "bytesDone": p.bytes_done, "segments": p.segments, "segmentsTotal": p.segments_total, "pass": crate::carousel::info(channel, *sid, *scid)});
             if objects {
                 v["list"] = json!(list);
             }

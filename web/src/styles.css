@@ -5124,6 +5124,26 @@ button.spi-logo:disabled {
   max-width: none;
 }
 
+.spi-pass {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+.spi-pass-btns {
+  display: flex;
+  gap: 6px;
+}
+
+.spi-pass-btns .btn {
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
 .spi-carousel {
   margin-top: 8px;
   font-size: 13px;

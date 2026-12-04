@@ -7,6 +7,7 @@ mod annlog;
 mod api;
 mod audio;
 mod background;
+mod carousel;
 mod changes;
 mod chat;
 mod clips;
@@ -442,6 +443,7 @@ async fn main() {
         .route("/dxrec/upload", post(dxrec_upload_handler).layer(axum::extract::DefaultBodyLimit::max(dxrec::UPLOAD_MAX as usize + 4096)))
         .route("/dxrec/{name}", get(dxrec_download_handler))
         .route("/raw/{name}", get(raw_download_handler))
+        .route("/carousel/{name}", get(carousel_handler))
         .route("/stream/{name}", get(stream_handler))
         .route("/audio/{sid}", get(audio_socket_handler))
         // the REST API (api.rs) for scripts and other programs
@@ -862,6 +864,61 @@ async fn raw_download_handler(
         return StatusCode::FORBIDDEN.into_response();
     }
     paced_download(&client_ip(&headers, addr), state.data_dir.join(rawrec::DIR).join(&name), name).await
+}
+
+/// A complete pass of a carousel (carousel.rs) to anyone let in, with a
+/// ticket: the packets as they came (.bin) or its objects (.zip), a few an
+/// hour per address, at the pace of the DX recordings.
+async fn carousel_handler(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Path(name): axum::extract::Path<String>,
+    axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> axum::response::Response {
+    use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER};
+    use axum::http::StatusCode;
+    let Some((channel, sid, scid, zip)) = carousel::parse_name(&name) else { return StatusCode::NOT_FOUND.into_response() };
+    if !may_download(&state, &query, "carousel", &name) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(stored) = carousel::get(&channel, sid, scid) else { return StatusCode::NOT_FOUND.into_response() };
+    let slot = match carousel::slot(&client_ip(&headers, addr)) {
+        Ok(s) => s,
+        Err(wait) => return (StatusCode::TOO_MANY_REQUESTS, [(RETRY_AFTER, wait.as_secs().to_string())]).into_response(),
+    };
+    let data = if zip { carousel::zip(&stored) } else { stored.pass.packets.clone() };
+    let len = data.len();
+    let data = axum::body::Bytes::from(data);
+    const CHUNK: usize = 64 * 1024;
+    let started = std::time::Instant::now();
+    // (the slot goes with the stream: free again when it ends or is dropped)
+    let stream = futures_util::stream::unfold((0usize, slot), move |(sent, slot)| {
+        let data = data.clone();
+        async move {
+            if sent >= data.len() {
+                return None;
+            }
+            let end = (sent + CHUNK).min(data.len());
+            let due = std::time::Duration::from_secs_f64(end as f64 / dxrec::DOWNLOAD_BYTES_PER_SECOND as f64);
+            let el = started.elapsed();
+            if due > el {
+                tokio::time::sleep(due - el).await;
+            }
+            Some((Ok::<_, std::io::Error>(data.slice(sent..end)), (end, slot)))
+        }
+    });
+    let file = format!("carousel-{name}");
+    (
+        [
+            (CONTENT_TYPE, if zip { "application/zip" } else { "application/octet-stream" }.to_string()),
+            (CONTENT_LENGTH, len.to_string()),
+            (CONTENT_DISPOSITION, format!("attachment; filename=\"{file}\"")),
+            (CACHE_CONTROL, "no-store".to_string()),
+        ],
+        axum::body::Body::from_stream(stream),
+    )
+        .into_response()
 }
 
 /// A big file at the pace the receiver's uplink allows (the listeners' audio

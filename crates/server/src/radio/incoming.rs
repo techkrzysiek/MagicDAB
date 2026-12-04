@@ -851,6 +851,7 @@ impl Radio {
                 }
             }
             // a download by an admin's page: a ticket for it, used once (hub.rs)
+            "ticket" if msg["for"].as_str() == Some("carousel") => self.carousel_ticket(client, &msg),
             "ticket" => {
                 if !self.hub.is_admin(client) {
                     self.notice(client, "warning", "admin_required");
@@ -872,5 +873,20 @@ impl Radio {
             "ping" => self.hub.send_always(client, text(&json!({"type": "pong", "t": msg["t"]}))),
             _ => log::debug!("unknown message type {kind}"),
         }
+    }
+
+    /// A ticket for a complete pass of a carousel (carousel.rs), to anyone let
+    /// in: the downloads themselves are limited per address.
+    fn carousel_ticket(&mut self, client: u64, msg: &Value) {
+        if self.hub.is_gated(client) {
+            return;
+        }
+        let Some(sid) = msg["sid"].as_str().and_then(|s| u32::from_str_radix(s, 16).ok()) else { return };
+        let Some(scid) = msg["scid"].as_u64().and_then(|v| u16::try_from(v).ok()) else { return };
+        let zip = msg["format"].as_str() == Some("zip");
+        let Some(stored) = crate::carousel::find(sid, scid, self.channel.as_deref()) else { return };
+        let name = crate::carousel::file_name(&stored, zip);
+        let ticket = self.hub.ticket("carousel", &name);
+        self.hub.send(client, text(&json!({"type": "ticket", "for": "carousel", "name": name, "ticket": ticket})));
     }
 }

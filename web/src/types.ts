@@ -740,6 +740,18 @@ export interface DataProgress {
   segmentsTotal?: number
   /** The objects of its MOT directory (while the SPI view is open). */
   list?: CarouselObject[]
+  /** The last complete pass of the carousel the server has, to download. */
+  pass?: CarouselPassInfo | null
+}
+
+/** A complete pass of a carousel (server: carousel.rs). */
+export interface CarouselPassInfo {
+  bytes: number
+  packets: number
+  objects: number
+  seconds: number
+  /** When it was complete (Unix time). */
+  at: number
 }
 
 /** One object a carousel sends now (server: dab mot.rs CarouselObject). */

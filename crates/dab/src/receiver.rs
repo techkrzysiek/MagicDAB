@@ -5,6 +5,7 @@
 //! and reports everything through [`RxEvent`]s.
 
 use crate::audio::{AudioDecoder, AudioFormat, AudioStats, ServiceEvent};
+use crate::carousel::CarouselCapture;
 use crate::consts::{CIFS_PER_FRAME, CIF_BITS};
 use crate::dls::DynamicLabel;
 use crate::ensemble::{DabTime, Ensemble, Subchannel};
@@ -16,7 +17,7 @@ use crate::mot::MotDecoder;
 use crate::mot::MotObject;
 use crate::msc::SubchannelDecoder;
 use crate::ofdm::{Frame, FrameSink, MscSymbols, OfdmDemodulator, SampleSource};
-use crate::packet::PacketDecoder;
+use crate::packet::{PacketDecoder, PacketEvent};
 use crate::pool::Pool;
 use crate::tii::{TiiCode, TiiDecoder, TiiMode};
 use crate::tpeg::{EventKey, TpegDecoder, TrafficEvent};
@@ -220,6 +221,13 @@ pub enum RxEvent {
     XpadProgress {
         key: ServiceKey,
         objects: Vec<(u8, crate::mot::ObjectProgress)>,
+    },
+    /// A complete pass of a directory mode carousel (carousel.rs).
+    CarouselPass {
+        sid: u32,
+        scid: u16,
+        ua_type: u16,
+        pass: Arc<crate::carousel::CarouselPass>,
     },
     /// Reception progress of a directory mode data service (SPI carousel).
     DataProgress {
@@ -596,6 +604,8 @@ struct PacketChannel {
     packets: PacketDecoder,
     /// packet address -> (MOT decoder, SId, SCId, UA type)
     components: HashMap<u16, (MotDecoder, u32, u16, u16)>,
+    /// packet address -> the pass of its carousel being collected (MOT components)
+    captures: HashMap<u16, CarouselCapture>,
     /// packet address -> (Journaline decoder, SId, SCIdS)
     journaline: HashMap<u16, (JournalineDecoder, u32, u8)>,
     /// packet address -> (TPEG decoder, SId, MSC data groups used)
@@ -617,6 +627,7 @@ impl PacketChannel {
             subch: SubchannelDecoder::new(sc),
             packets: PacketDecoder::new(),
             components: HashMap::new(),
+            captures: HashMap::new(),
             journaline: HashMap::new(),
             tpeg: HashMap::new(),
             last_expire: Instant::now(),
@@ -640,9 +651,23 @@ impl PacketChannel {
     /// One logical frame of the sub-channel: its packets to the decoders of
     /// their addresses (MOT, Journaline, TPEG), what they give out as events.
     fn feed(&mut self, data: &[u8], events: &Sender<RxEvent>) {
-        let PacketChannel { packets, components, journaline, tpeg, .. } = self;
+        let PacketChannel { packets, components, captures, journaline, tpeg, .. } = self;
         let dbg = std::env::var("PKTDEBUG").is_ok();
-        packets.push(data, |addr, dg| {
+        packets.push_events(data, |e| {
+            let (addr, dg) = match e {
+                PacketEvent::Packet(addr, pkt) => {
+                    if let (Some(cap), Some((_, sid, scid, ua))) = (captures.get_mut(&addr), components.get(&addr)) {
+                        if let Some(pass) = cap.packet(addr, pkt) {
+                            let _ = events.send(RxEvent::CarouselPass { sid: *sid, scid: *scid, ua_type: *ua, pass: Arc::new(pass) });
+                        }
+                    }
+                    return;
+                }
+                PacketEvent::Group(addr, dg) => (addr, dg),
+            };
+            if let Some(cap) = captures.get_mut(&addr) {
+                cap.data_group(&dg);
+            }
             if dbg {
                 let p = crate::mot::parse_data_group(&dg);
                 eprintln!("PKT addr {} dg {} bytes parsed {:?}", addr, dg.len(), p.map(|d| (d.dg_type, d.segment, d.last, d.transport_id)));
@@ -1007,6 +1032,7 @@ impl Core {
         for pc in self.packet_channels.iter_mut() {
             let here = |a: &u16| wanted.iter().any(|w| w.0 == pc.subch_id && w.1 == *a);
             pc.components.retain(|a, _| here(a));
+            pc.captures.retain(|a, _| here(a));
             pc.journaline.retain(|a, _| here(a));
             pc.tpeg.retain(|a, _| here(a));
         }
@@ -1026,6 +1052,7 @@ impl Core {
             match want {
                 Want::Mot(scid, ua) => {
                     pc.components.entry(addr).or_insert_with(|| (MotDecoder::new(), sid, scid, ua));
+                    pc.captures.entry(addr).or_default();
                 }
                 Want::Journaline(scids, ext) => {
                     pc.journaline.entry(addr).or_insert_with(|| {

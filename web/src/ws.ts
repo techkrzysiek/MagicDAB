@@ -366,7 +366,9 @@ function handleText(m: any) {
     }
     case 'ticket':
       // a download asked for by downloadFile: its address works once
-      if (typeof m.ticket === 'string' && (m.for === 'raw' || m.for === 'dxrec') && typeof m.name === 'string') {
+      if (typeof m.ticket === 'string' && m.for === 'carousel' && typeof m.name === 'string') {
+        void fetchCarousel(m.name, m.ticket)
+      } else if (typeof m.ticket === 'string' && (m.for === 'raw' || m.for === 'dxrec') && typeof m.name === 'string') {
         const a = document.createElement('a')
         a.href = `${location.pathname.replace(/[^/]*$/, '')}${m.for}/${encodeURIComponent(m.name)}?ticket=${encodeURIComponent(m.ticket)}`
         a.download = m.name
@@ -548,6 +550,37 @@ function keepSession(m: any) {
 /** An admin's download of a recording (raw IQ, DX): the server gives a ticket for it, the answer starts it. */
 export function downloadFile(what: 'raw' | 'dxrec', name: string) {
   send({ type: 'ticket', for: what, name })
+}
+
+/** A complete pass of a carousel: its packets as they came (bin) or its objects (zip). */
+export function downloadCarousel(sid: string, scid: number, format: 'bin' | 'zip') {
+  send({ type: 'ticket', for: 'carousel', sid, scid, format })
+}
+
+/** The download of a carousel pass (fetched: a refusal for too many is told, not saved as a file). */
+async function fetchCarousel(name: string, ticket: string) {
+  const notify = useStore.getState().notify
+  try {
+    const r = await fetch(`${location.pathname.replace(/[^/]*$/, '')}carousel/${encodeURIComponent(name)}?ticket=${encodeURIComponent(ticket)}`)
+    if (r.status === 429) {
+      notify('warning', 'carousel_too_many')
+      return
+    }
+    if (!r.ok) {
+      notify('error', 'carousel_failed')
+      return
+    }
+    const url = URL.createObjectURL(await r.blob())
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `carousel-${name}`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 60_000)
+  } catch {
+    notify('error', 'carousel_failed')
+  }
 }
 
 /** Pictures from the server are shown as pictures only (never as a document that could run scripts). */

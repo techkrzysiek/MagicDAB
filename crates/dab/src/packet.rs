@@ -16,6 +16,14 @@ pub struct PacketDecoder {
     pub ci_jumps: HashMap<u16, (u32, u32)>,
 }
 
+/// What `PacketDecoder::push_events` passes on, in the order of the packets.
+pub enum PacketEvent<'a> {
+    /// A data packet with a good CRC, as it came (header and CRC), and its address.
+    Packet(u16, &'a [u8]),
+    /// A data group it completed.
+    Group(u16, Vec<u8>),
+}
+
 impl PacketDecoder {
     pub fn new() -> Self {
         Self::default()
@@ -24,6 +32,15 @@ impl PacketDecoder {
     /// Process one logical frame of the sub-channel; complete data groups are
     /// passed to `out` together with their packet address.
     pub fn push(&mut self, frame: &[u8], mut out: impl FnMut(u16, Vec<u8>)) {
+        self.push_events(frame, |e| {
+            if let PacketEvent::Group(address, group) = e {
+                out(address, group)
+            }
+        });
+    }
+
+    /// As `push`, each data packet passed on too, before the data group it completes.
+    pub fn push_events(&mut self, frame: &[u8], mut out: impl FnMut(PacketEvent)) {
         let mut i = 0;
         while i + 3 <= frame.len() {
             let len = match frame[i] >> 6 {
@@ -50,6 +67,7 @@ impl PacketDecoder {
                 // padding packets use address 0, FEC packets 1022 carry no data groups
                 continue;
             }
+            out(PacketEvent::Packet(address, pkt));
             let data = &pkt[3..3 + useful];
             let ci = (pkt[0] >> 4) & 0x03;
             if let Some((last, errors)) = self.last_ci.insert(address, (ci, self.crc_errors)) {
@@ -61,7 +79,7 @@ impl PacketDecoder {
                 }
             }
             match first_last {
-                0b11 => out(address, data.to_vec()),
+                0b11 => out(PacketEvent::Group(address, data.to_vec())),
                 0b10 => {
                     self.groups.insert(address, data.to_vec());
                 }
@@ -76,7 +94,7 @@ impl PacketDecoder {
                 _ => {
                     if let Some(mut g) = self.groups.remove(&address) {
                         g.extend_from_slice(data);
-                        out(address, g);
+                        out(PacketEvent::Group(address, g));
                     }
                 }
             }

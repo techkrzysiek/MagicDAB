@@ -2,11 +2,11 @@ import { createContext, useContext, useEffect, useMemo, useState } from 'react'
 import { ArrowLeft, Check, FileCode2, Image as ImageIcon, Link2, Radio, Tag } from 'lucide-react'
 import { load, save, useStore } from '../store'
 import { useT } from '../i18n'
-import { requestLogo, send, setSubscriptions } from '../ws'
+import { downloadCarousel, requestLogo, send, setSubscriptions } from '../ws'
 import { whenShort } from '../util'
 import { safeUrl } from '../components/common'
 import { genreLabel, genrePath } from '../genres'
-import type { CarouselObject, SpiDoc, SpiIssue } from '../types'
+import type { CarouselObject, DataProgress, SpiDoc, SpiIssue } from '../types'
 
 const OpenPicture = createContext<(p: Picture) => void>(() => undefined)
 
@@ -554,6 +554,30 @@ function objectKind(o: CarouselObject) {
   return `${o.contentType}/${o.contentSubtype}`
 }
 
+/** The last complete pass of a carousel, to download: its packets as they
+ *  came or its objects. */
+function CarouselPass({ p }: { p: DataProgress }) {
+  const t = useT()
+  // (a pass kept from before shows also while its directory has not come again after tuning)
+  if (!p.pass) return p.objects ? <div className="spi-pass hint">{t('carousel_waiting')}</div> : null
+  const s = p.pass
+  return (
+    <div className="spi-pass">
+      <span className="hint">
+        {t('carousel_pass')}: {s.packets} {t('carousel_packets')}, {fmtSize(s.bytes)}, {s.seconds} s, {whenShort(s.at)}
+      </span>
+      <span className="spi-pass-btns">
+        <button className="btn" onClick={() => downloadCarousel(p.sid, p.scid, 'bin')}>
+          {t('carousel_bin')}
+        </button>
+        <button className="btn" onClick={() => downloadCarousel(p.sid, p.scid, 'zip')}>
+          {t('carousel_zip')}
+        </button>
+      </span>
+    </div>
+  )
+}
+
 /** The objects of a carousel's MOT directory and how far each came. */
 function CarouselList({ list }: { list: CarouselObject[] }) {
   const t = useT()
@@ -665,6 +689,7 @@ export default function SpiView() {
                   <div className="progress">
                     <div style={{ width: `${pct}%` }} />
                   </div>
+                  <CarouselPass p={p} />
                   {p.list && p.list.length > 0 && <CarouselList list={p.list} />}
                 </div>
               )

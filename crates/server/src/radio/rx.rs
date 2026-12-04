@@ -322,6 +322,11 @@ impl Radio {
                 }
                 self.observe_si();
             }
+            RxEvent::CarouselPass { sid, scid, ua_type, pass } => {
+                if let Some(ch) = self.channel.as_deref() {
+                    crate::carousel::store(ch, sid, scid, ua_type, pass);
+                }
+            }
             RxEvent::DataProgress { sid, scid, ua_type, progress, objects } => {
                 let ch = self.channel.clone().unwrap_or_default();
                 note_data_progress(&mut self.data_progress, &ch, sid, scid, ua_type, progress, objects);

@@ -1199,6 +1199,7 @@ impl Radio {
                 self.spi.si_seen.clear();
                 self.spi.logo_seen.clear();
             }
+            RxEvent::CarouselPass { sid, scid, ua_type, pass } => crate::carousel::store(channel, sid, scid, ua_type, pass),
             RxEvent::DataProgress { sid, scid, ua_type, progress, objects } => {
                 note_data_progress(&mut s.data_progress, channel, sid, scid, ua_type, progress, objects);
                 let (ens, p) = (&s.ensemble, &s.data_progress);
