@@ -927,10 +927,13 @@ impl SpiStore {
     }
 
     /// The logos of the stations `wanted` (those a listener can see: the
-    /// ones received here; a RadioDNS document names a thousand others).
+    /// ones received here; a RadioDNS document names a thousand others), and
+    /// all the ones received over the air: an SI document lists stations of
+    /// other multiplexes too, and the SPI view shows their logos (04.12: a
+    /// logo of the carousel shown as not in the cache).
     pub fn list_json(&self, wanted: &std::collections::HashSet<u32>) -> Value {
         let mut by: HashMap<String, Vec<&LogoVariant>> = HashMap::new();
-        for v in self.index.logos.iter().filter(|v| wanted.contains(&v.sid)) {
+        for v in self.index.logos.iter().filter(|v| wanted.contains(&v.sid) || v.source == "SPI") {
             by.entry(format!("{:X}", v.sid)).or_default().push(v);
         }
         for v in by.values_mut() {
