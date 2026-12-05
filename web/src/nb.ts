@@ -567,6 +567,8 @@ export const nb = {
   set_background_pad_hint: "Dekoder hele multipleksen hele tiden.",
   sensitive_demod: "Mer følsom demodulator (eksperimentell)",
   set_sensitive_demod_hint: "Lærer tunerens klokkeavvik fra dataene, vekter hver bærebølge med sin egen støy og beregner soft bits nøyaktig: omtrent 0,3 til 0,5 dB bedre ved svakt signal, mot omtrent en femtedel mer arbeid for prosessoren.",
+  set_usb_reset: "Tilbakestill en hengt pinne over USB",
+  set_usb_reset_hint: "Når pinnen tar imot innstillinger, men ikke sender samples selv etter å ha blitt åpnet på nytt (billige pinner etter timer), tilbakestilles den over USB, som om den ble trukket ut og satt inn igjen. Bare Linux.",
   epg_empty: "Ingen programinformasjon mottatt ennå (SPI EPG).",
   programmes: "programmer",
   current_mux: "gjeldende",

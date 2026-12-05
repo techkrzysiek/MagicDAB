@@ -153,6 +153,45 @@ fn api() -> Result<&'static Api, String> {
     API.get_or_init(load_api).as_ref().map_err(|e| e.clone())
 }
 
+/// The stick of `index` reset on USB, a port reset as if it was unplugged: for a
+/// stick that takes its settings but sends no samples even after being opened
+/// again (a cheap one did so after a few hundred openings, until it was
+/// unplugged). Found in sysfs by its USB strings; of two alike it is not known
+/// which one it is, and nothing is done.
+#[cfg(target_os = "linux")]
+fn usb_reset(index: u32) -> Result<(), String> {
+    use std::os::fd::AsRawFd;
+    let api = api()?;
+    let (mut m, mut p, mut s) = ([0 as c_char; 256], [0 as c_char; 256], [0 as c_char; 256]);
+    let r = unsafe { (api.get_device_usb_strings)(index, m.as_mut_ptr(), p.as_mut_ptr(), s.as_mut_ptr()) };
+    let text = |b: &[c_char]| unsafe { CStr::from_ptr(b.as_ptr()) }.to_string_lossy().trim().to_string();
+    let (m, p, s) = (text(&m), text(&p), text(&s));
+    if r != 0 || p.is_empty() {
+        return Err(format!("no USB strings of device #{index}"));
+    }
+    let read = |d: &std::path::Path, f: &str| std::fs::read_to_string(d.join(f)).map(|v| v.trim().to_string()).unwrap_or_default();
+    let found: Vec<std::path::PathBuf> = std::fs::read_dir("/sys/bus/usb/devices")
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|d| read(d, "product") == p && read(d, "manufacturer") == m && read(d, "serial") == s)
+        .collect();
+    let [dev] = found.as_slice() else {
+        return Err(format!("{} sticks with the USB strings of device #{index}", found.len()));
+    };
+    let bus: u32 = read(dev, "busnum").parse().map_err(|_| "no bus number")?;
+    let num: u32 = read(dev, "devnum").parse().map_err(|_| "no device number")?;
+    let node = format!("/dev/bus/usb/{bus:03}/{num:03}");
+    let f = std::fs::OpenOptions::new().write(true).open(&node).map_err(|e| format!("{node}: {e}"))?;
+    // USBDEVFS_RESET, _IO('U', 20)
+    const USBDEVFS_RESET: u32 = 0x5514;
+    if unsafe { libc::ioctl(f.as_raw_fd(), USBDEVFS_RESET as _, 0) } < 0 {
+        return Err(format!("{node}: {}", std::io::Error::last_os_error()));
+    }
+    log::info!("RTL-SDR #{index} reset on USB ({node})");
+    Ok(())
+}
+
 pub fn list_devices() -> Vec<String> {
     if cfg!(target_os = "android") {
         // (the server sees no USB devices there: the app lists them)
@@ -664,6 +703,18 @@ impl InputDevice for RtlSdr {
             unsafe { (api.close)(sh.dev.0) };
         }
         self.usb_fd = None;
+    }
+
+    fn reset_usb(&mut self) -> Result<(), String> {
+        self.stop();
+        #[cfg(target_os = "linux")]
+        {
+            usb_reset(self.index)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Err("not on this system".into())
+        }
     }
 
     fn set_gain_mode(&mut self, mode: GainMode) {

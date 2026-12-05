@@ -748,6 +748,8 @@ export const ga = {
   file_recordings: "Taifeadtaí anseo",
   file_recordings_choose: "Roghnaigh taifeadadh",
   iq_recordings: "Taifeadtaí IQ",
+  set_usb_reset: "Athshocraigh maide greamaithe thar USB",
+  set_usb_reset_hint: "Nuair a ghlacann an maide lena shocruithe ach nach seolann sé samplaí fiú tar éis é a oscailt arís (maidí saora tar éis uaireanta), athshocraítear thar USB é, amhail is dá mbainfí amach agus dá gcuirfí isteach arís é. Linux amháin.",
   playback_file: "Taifeadadh",
   playback_signal_help: "Comhartha mar a taifeadadh é",
   tune_title: "Díghlasáil an tiúnadh",

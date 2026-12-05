@@ -28,9 +28,13 @@ impl Radio {
         let rec = self.raw_recorder.clone();
         let done = self.raw_done.clone();
         let samples_at = self.samples_at.clone();
+        let off = self.samples_off.clone();
         samples_at.store(now_ms(), Ordering::Relaxed);
         let cb: magicdab_sdr::SampleCallback = Arc::new(move |s| {
             samples_at.store(now_ms(), Ordering::Relaxed);
+            if off.load(Ordering::Relaxed) {
+                return;
+            }
             queue.push(s);
             // (one lock at a time: the radio thread takes them the other way round)
             let finished = {
@@ -339,16 +343,24 @@ impl Radio {
             d.set_stream(None);
             d.tune(Some(freq));
         } else if let Some(src) = mapped {
-            // the stream replaces the tuner on this channel
+            // The stream replaces the tuner on this channel. A tuner on USB goes
+            // on with its samples unused: closed and opened again at every change
+            // between a stream and the air (a scan with many streams does that
+            // dozens of times an hour), a cheap stick hung after a few hundred.
             if self.device_running {
-                self.device.stop();
-                self.device_running = false;
+                if keeps_running(&self.input) {
+                    self.samples_off.store(true, Ordering::Relaxed);
+                } else {
+                    self.device.stop();
+                    self.device_running = false;
+                }
             }
             log::info!("{channel} from {} stream {}:{}", if src.edi { "EDI" } else { "ETI" }, src.host, src.port);
             self.rx.set_eti_mode(true);
             self.eti_input = Some(EtiInput::start(src, self.rx.eti.clone(), Duration::from_millis(self.settings.eti_delay_ms as u64)));
         } else {
             self.rx.set_eti_mode(false);
+            self.samples_off.store(false, Ordering::Relaxed);
             // a recording mapped to the channel replaces the tuner (in a loop)
             let want = match &file {
                 Some(path) => DeviceConfig::RawFile { path: path.clone(), looping: true },
@@ -570,6 +582,12 @@ impl Radio {
         let sub = self.ensemble.subchannels.get(&id)?;
         (sub.bitrate > 0).then_some(dtr100input::Stream { subch: id, bitrate: sub.bitrate, dabplus: c.is_dabplus() })
     }
+}
+
+/// A tuner on USB is not closed for a channel from a stream (radio/device.rs):
+/// rtl_tcp is, its samples would cross the network for nothing.
+fn keeps_running(input: &DeviceConfig) -> bool {
+    matches!(input, DeviceConfig::RtlSdr { .. } | DeviceConfig::HackRf { .. } | DeviceConfig::Soapy { .. })
 }
 
 #[cfg(test)]

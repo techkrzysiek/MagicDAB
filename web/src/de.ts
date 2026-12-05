@@ -555,6 +555,8 @@ export const de = {
   set_background_pad_hint: "Dekodiert ständig den ganzen Multiplex.",
   sensitive_demod: "Empfindlicherer Demodulator (experimentell)",
   set_sensitive_demod_hint: "Lernt die Taktabweichung des Tuners aus den Daten, gewichtet jeden Träger mit seinem eigenen Rauschen und berechnet die Soft-Bits genau: etwa 0,3 bis 0,5 dB besser bei schwachem Signal, etwa ein Fünftel mehr Prozessorlast.",
+  set_usb_reset: "Hängenden Stick per USB zurücksetzen",
+  set_usb_reset_hint: "Wenn der Stick Einstellungen annimmt, aber auch nach erneutem Öffnen keine Samples liefert (billige Sticks nach Stunden), wird er per USB zurückgesetzt, wie abgezogen und wieder eingesteckt. Nur Linux.",
   epg_empty: "Noch keine Programminformationen empfangen (SPI-EPG).",
   programmes: "Sendungen",
   current_mux: "aktuell",

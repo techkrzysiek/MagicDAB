@@ -567,6 +567,8 @@ export const sv = {
   set_background_pad_hint: "Avkodar hela multiplexen hela tiden.",
   sensitive_demod: "Känsligare demodulator (experimentell)",
   set_sensitive_demod_hint: "Lär sig tunerns klockavvikelse ur data, viktar varje bärvåg med dess eget brus och beräknar mjuka bitar exakt: ungefär 0,3 till 0,5 dB bättre vid svag signal, mot ungefär en femtedel mer arbete för processorn.",
+  set_usb_reset: "Återställ en hängd sticka via USB",
+  set_usb_reset_hint: "När stickan tar emot inställningar men inte skickar sampel ens efter att ha öppnats igen (billiga stickor efter timmar), återställs den via USB, som om den drogs ur och sattes i igen. Endast Linux.",
   epg_empty: "Ingen programinformation mottagen ännu (SPI EPG).",
   programmes: "program",
   current_mux: "aktuell",

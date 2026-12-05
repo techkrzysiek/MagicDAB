@@ -354,6 +354,9 @@ impl Radio {
             self.settings.sensitive_demod = v;
             magicdab_dab::ofdm::set_sensitive(v);
         }
+        if let Some(v) = s.get("usbReset").and_then(|v| v.as_bool()) {
+            self.settings.usb_reset = v;
+        }
         if let Some(v) = s.get("listenerMultiplex").and_then(|v| v.as_bool()) {
             self.settings.listener_multiplex = v;
         }

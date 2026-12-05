@@ -32,7 +32,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -279,6 +279,11 @@ pub struct Radio {
     device_running: bool,
     /// When the input device last delivered samples (now_ms).
     samples_at: Arc<AtomicU64>,
+    /// The tuner's samples are not used: the channel comes from a stream and
+    /// the tuner (on USB) goes on, not closed and opened again (radio/device.rs).
+    samples_off: Arc<AtomicBool>,
+    /// Reconnections in a row for want of samples (a reset on USB after the second).
+    quiet_reconnects: u32,
     last_service_check: Instant,
     gain_seek: GainSeeker,
     /// Channel requested on the command line (`--channel`).
@@ -619,6 +624,8 @@ impl Radio {
             device_from_args,
             device_running: false,
             samples_at: Arc::new(AtomicU64::new(0)),
+            samples_off: Arc::new(AtomicBool::new(false)),
+            quiet_reconnects: 0,
             last_service_check: Instant::now(),
             rx,
             channel: None,
@@ -1523,6 +1530,9 @@ impl Radio {
         if self.device_running && !matches!(self.input, DeviceConfig::RawFile { .. } | DeviceConfig::None) {
             let connected = self.device.status().connected;
             let quiet = now_ms().saturating_sub(self.samples_at.load(Ordering::Relaxed)) > 3000;
+            if !quiet {
+                self.quiet_reconnects = 0;
+            }
             if quiet && self.signal.signal {
                 // the receiver waits for samples: its last signal state would stay on screen
                 self.signal = SignalInfo::default();
@@ -1544,6 +1554,20 @@ impl Radio {
                 };
                 log::warn!("input device {why} - reconnecting");
                 self.device.stop();
+                // A stick that takes its settings but sends nothing even after being
+                // opened again (a cheap one did after a few hundred openings, till
+                // it was unplugged): reset on USB, as if it was.
+                self.quiet_reconnects = if quiet { self.quiet_reconnects + 1 } else { 0 };
+                if quiet && self.quiet_reconnects >= 2 && self.settings.usb_reset {
+                    match self.device.reset_usb() {
+                        Ok(()) => {
+                            log::warn!("input device reset on USB: no samples after being opened again");
+                            // (it comes back on the bus)
+                            std::thread::sleep(Duration::from_millis(500));
+                        }
+                        Err(e) => log::debug!("no reset on USB: {e}"),
+                    }
+                }
                 let f = self.frequency;
                 self.start_device(f);
                 self.rx.queue.reset();

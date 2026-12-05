@@ -129,6 +129,12 @@ pub trait InputDevice: Send {
     }
     /// A recording played from a file: on from `seconds` after its start.
     fn seek(&mut self, _seconds: f64) {}
+    /// Stopped and reset on USB, as if unplugged and plugged in again, for a
+    /// device that sends nothing even after being opened again; started anew
+    /// with `start`.
+    fn reset_usb(&mut self) -> Result<(), String> {
+        Err("not for this input".into())
+    }
     /// A recording played from a file: stopped where it is, or on from there.
     fn set_paused(&mut self, _paused: bool) {}
 }

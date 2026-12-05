@@ -567,6 +567,8 @@ export const da = {
   set_background_pad_hint: "Dekoder hele multiplexen hele tiden.",
   sensitive_demod: "Mere følsom demodulator (eksperimentel)",
   set_sensitive_demod_hint: "Lærer tunerens urafvigelse fra dataene, vægter hver bærebølge med dens egen støj og beregner soft bits præcist: cirka 0,3 til 0,5 dB bedre ved svagt signal, mod cirka en femtedel mere arbejde for processoren.",
+  set_usb_reset: "Nulstil en hængt stick over USB",
+  set_usb_reset_hint: "Når sticken tager imod indstillinger, men ikke sender samples selv efter at være åbnet igen (billige sticks efter timer), nulstilles den over USB, som om den blev trukket ud og sat i igen. Kun Linux.",
   epg_empty: "Ingen programinformation modtaget endnu (SPI EPG).",
   programmes: "programmer",
   current_mux: "aktuel",

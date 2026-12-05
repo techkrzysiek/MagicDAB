@@ -162,6 +162,9 @@ pub struct Settings {
     /// The more sensitive demodulation (magicdab_dab::ofdm::set_sensitive):
     /// about 0.3 to 0.5 dB on weak signals, a fifth more work. Off by default.
     pub sensitive_demod: bool,
+    /// An RTL-SDR that sends no samples even after being opened again is
+    /// reset on USB, as if unplugged (Linux; InputDevice::reset_usb).
+    pub usb_reset: bool,
     /// The computer was checked for background_pad (Store::load): too slow
     /// for it, it was turned off once; the admin may turn it on again.
     #[serde(default)]
@@ -402,6 +405,7 @@ impl Default for Settings {
             radio_vis: true,
             background_pad: true,
             sensitive_demod: false,
+            usb_reset: true,
             background_pad_checked: false,
             monitor_all: false,
             api_public_read: false,

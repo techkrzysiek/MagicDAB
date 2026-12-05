@@ -567,6 +567,8 @@ export const sk = {
   set_background_pad_hint: "Dekóduje celý multiplex stále.",
   sensitive_demod: "Citlivejší demodulátor (experimentálny)",
   set_sensitive_demod_hint: "Učí sa odchýlku hodín tunera z dát, váži každú nosnú jej vlastným šumom a počíta mäkké bity presne: asi o 0,3 až 0,5 dB lepšie pri slabom signáli, za cenu asi o pätinu väčšej záťaže procesora.",
+  set_usb_reset: "Resetovať zaseknutý kľúč cez USB",
+  set_usb_reset_hint: "Keď kľúč prijíma nastavenia, ale ani po novom otvorení neposiela vzorky (lacné kľúče po hodinách), program ho resetuje cez USB, akoby bol odpojený a znova pripojený. Len Linux.",
   epg_empty: "Zatiaľ neprišli žiadne informácie o reláciách (SPI EPG).",
   programmes: "relácie",
   current_mux: "aktuálny",

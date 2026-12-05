@@ -567,6 +567,8 @@ export const fr = {
   set_background_pad_hint: "Décode tout le multiplex en permanence.",
   sensitive_demod: "Démodulateur plus sensible (expérimental)",
   set_sensitive_demod_hint: "Apprend la dérive d'horloge du tuner à partir des données, pondère chaque porteuse par son propre bruit et calcule exactement les bits souples : environ 0,3 à 0,5 dB de mieux sur un signal faible, pour environ un cinquième de charge processeur en plus.",
+  set_usb_reset: "Réinitialiser une clé bloquée par USB",
+  set_usb_reset_hint: "Quand la clé accepte ses réglages mais n’envoie plus d’échantillons même après réouverture (les clés bon marché après des heures), elle est réinitialisée par USB, comme débranchée et rebranchée. Linux uniquement.",
   epg_empty: "Aucune information de programme reçue pour l'instant (SPI EPG).",
   programmes: "programmes",
   current_mux: "actuel",
