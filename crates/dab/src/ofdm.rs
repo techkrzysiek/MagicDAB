@@ -359,6 +359,10 @@ pub struct OfdmDemodulator {
     buf: SampleBuffer,
     synced: bool,
     lost_counter: u32,
+    /// Frames since the synchronisation was acquired (tracking settles first).
+    frames_synced: u32,
+    /// SNR of the last frame alone (dB), `snr` is its smoothed value.
+    frame_snr: f32,
     snr: f32,
     soft_ref: f32,
     soft_mode: u8,
@@ -487,6 +491,8 @@ impl OfdmDemodulator {
             buf: SampleBuffer::new(),
             synced: false,
             lost_counter: 0,
+            frames_synced: 0,
+            frame_snr: 0.0,
             snr: 0.0,
             soft_ref: 0.0,
             snr_mode: std::env::var("MAGICDAB_SNRMODE").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
@@ -564,6 +570,7 @@ impl OfdmDemodulator {
         self.buf.clear();
         self.buf.set_frequency(0.0);
         self.lost_counter = 0;
+        self.frames_synced = 0;
         self.snr = 0.0;
         self.soft_ref = 0.0;
         self.carrier_power.iter_mut().for_each(|p| *p = 0.0);
@@ -779,6 +786,7 @@ impl OfdmDemodulator {
         self.buf.consume(start as usize);
         self.synced = true;
         self.lost_counter = 0;
+        self.frames_synced = 0;
         self.pdp_frames = 0;
         self.pdp_shift = 0;
         self.view_frames = 0;
@@ -1391,6 +1399,7 @@ impl OfdmDemodulator {
             0.0
         };
         self.snr = if self.snr == 0.0 { snr } else { 0.8 * self.snr + 0.2 * snr };
+        self.frame_snr = snr;
 
         self.frame.snr_db = self.snr;
         self.frame.freq_offset_hz = self.buf.nco_freq + fine_offset;
@@ -1428,13 +1437,15 @@ impl OfdmDemodulator {
         }
         if std::env::var("OFDMDEBUG").is_ok() {
             eprintln!(
-                "OFDM tau {} terr {} fine {:.1} nco {:.1} snr {:.1} nullratio {:.3}",
+                "OFDM tau {} terr {} fine {:.1} nco {:.1} snr {:.1} nullratio {:.3} frame_snr {:.1} cir {:.0}",
                 tau,
                 timing_error,
                 fine_offset,
                 self.buf.nco_freq,
                 self.snr,
-                null_pw / sig_pw.max(1e-12)
+                null_pw / sig_pw.max(1e-12),
+                self.frame_snr,
+                self.cir_peak_ratio()
             );
         }
         self.prof.tail += t_tail.elapsed();
@@ -1444,9 +1455,18 @@ impl OfdmDemodulator {
         self.prof.frames += 1;
         let t_track = Instant::now();
 
-        // frequency tracking
-        let f = self.buf.nco_freq + 0.4 * fine_offset;
+        // Frequency tracking. The offset of a tuner hardly moves: once settled the
+        // step follows the frame's SNR and stays small, as a fade or echoes beyond
+        // the guard interval measure offsets of hundreds of Hz that are not there
+        // (and the frames after the fade would then be lost to them).
+        let mut step = 0.4 * fine_offset;
+        let settled = self.frames_synced >= TRACK_SETTLE_FRAMES;
+        if settled && freq_hold() {
+            step = (step * ((self.frame_snr - 2.0) / 8.0).clamp(0.1, 1.0)).clamp(-FREQ_MAX_STEP, FREQ_MAX_STEP);
+        }
+        let f = self.buf.nco_freq + step;
         self.buf.set_frequency(f.clamp(-MAX_NCO_HZ, MAX_NCO_HZ));
+        self.frames_synced = self.frames_synced.saturating_add(1);
 
         // synchronisation supervision
         let null_ok = sig_pw > 0.0 && null_pw < 0.5 * sig_pw;
@@ -1473,7 +1493,17 @@ impl OfdmDemodulator {
         } else {
             timing_error
         };
-        let adj = if track.abs() > 16 { track.clamp(-(T_G as i32), T_G as i32) } else { track.signum() * ((track.abs() + 1) / 2) };
+        // (an impulse response without a clear peak, in a fade or under echoes
+        // beyond the guard interval, puts its strongest tap anywhere: the window
+        // stays where the last clear one was instead of jumping after it)
+        let unclear = settled && time_hold() && track.abs() > 16 && self.cir_peak_ratio() < time_hold_ratio();
+        let adj = if unclear {
+            0
+        } else if track.abs() > 16 {
+            track.clamp(-(T_G as i32), T_G as i32)
+        } else {
+            track.signum() * ((track.abs() + 1) / 2)
+        };
         let consume = (T_F as i64 + base as i64 + adj as i64).max(1) as usize;
         self.pdp_shift = adj;
         self.view_shift = adj;
@@ -1481,6 +1511,39 @@ impl OfdmDemodulator {
         self.prof.track += t_track.elapsed();
         true
     }
+}
+
+/// Frames after the acquisition before frequency and timing tracking hold
+/// against fades (about 3 s), and the largest step of the frequency once
+/// settled (Hz a frame: 30 Hz/s, more than the Doppler of a car turning).
+const TRACK_SETTLE_FRAMES: u32 = 30;
+const FREQ_MAX_STEP: f32 = 3.0;
+
+/// Frequency tracking held in fades (MAGICDAB_FREQHOLD=0: as before, for comparisons).
+fn freq_hold() -> bool {
+    use std::sync::OnceLock;
+    static V: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| std::env::var("MAGICDAB_FREQHOLD").map(|v| v != "0").unwrap_or(true))
+}
+
+/// Timing held where the impulse response has no clear peak (MAGICDAB_TIMEHOLD=0: as before).
+fn time_hold() -> bool {
+    use std::sync::OnceLock;
+    static V: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| std::env::var("MAGICDAB_TIMEHOLD").map(|v| v != "0").unwrap_or(true))
+}
+
+/// The strongest tap over the median under which the impulse response has no
+/// clear peak for timing: in a fade or under echoes beyond the guard interval
+/// the jumps of its strongest tap came at 8 to 49, a frame received well has
+/// thousands and a multiplex at -10 dB SNR about 150 (MAGICDAB_TIMEHOLD_RATIO
+/// for measurements).
+const TIME_HOLD_RATIO: f32 = 100.0;
+
+fn time_hold_ratio() -> f32 {
+    use std::sync::OnceLock;
+    static V: OnceLock<f32> = OnceLock::new();
+    *V.get_or_init(|| std::env::var("MAGICDAB_TIMEHOLD_RATIO").ok().and_then(|v| v.parse().ok()).unwrap_or(TIME_HOLD_RATIO))
 }
 
 /// Scale of LLRs to soft bits.
