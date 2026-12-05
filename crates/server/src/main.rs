@@ -20,6 +20,7 @@ mod dynlabels;
 mod embed;
 mod etiinput;
 mod figcache;
+mod filedialog;
 mod firewall;
 mod fmradio;
 mod gainseek;

@@ -87,6 +87,8 @@ export interface DeviceStatus {
   error: string | null
   position: number | null
   duration: number | null
+  /** an IQ recording as the input: stopped where it is */
+  paused?: boolean
   stalls?: number
   lastStallMs?: number | null
   streamRate?: number | null

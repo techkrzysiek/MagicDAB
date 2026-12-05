@@ -243,6 +243,9 @@ function handleText(m: any) {
     case 'rawRecord':
       st.set({ rawRecord: m })
       break
+    case 'pickedFile':
+      st.set({ picked: { path: m.path ?? null, at: Date.now() } })
+      break
     case 'dxrec': {
       // (progress messages come without the list: it stays)
       const { type: _t, ...rest } = m

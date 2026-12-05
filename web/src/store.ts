@@ -267,7 +267,9 @@ export interface Store {
   epg: Record<number, Programme[]>
   epgNet: Record<number, Programme[]>
   recording: { format: 'aac' | 'opus'; started: number; bytes: number; label: string } | null
-  rawRecord: { active: boolean; file?: string; position?: number; length?: number; files?: { name: string; size: number; time: number }[] } | null
+  rawRecord: { active: boolean; file?: string; position?: number; length?: number; files?: { name: string; size: number; time: number; path?: string }[] } | null
+  /** a recording chosen in the system's window (Windows, the program's computer); `at` tells answers apart */
+  picked: { path: string | null; at: number } | null
   /** DX recordings of multiplexes heard for the first time (admins) */
   dxrec: DxRecState | null
   // audio
@@ -393,6 +395,7 @@ export const useStore = create<Store>((set, get) => ({
   useRadioDns: load('useRadioDns', true),
   recording: null,
   rawRecord: null,
+  picked: null,
   dxrec: null,
   dlsAll: {},
   journaline: {},

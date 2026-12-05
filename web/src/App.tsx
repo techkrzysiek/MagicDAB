@@ -30,6 +30,7 @@ import { RecordingLink } from './components/RecordingLink'
 import { ApkProgress, useApkBusy } from './components/ApkProgress'
 import { AppClose, APP_CLOSE_EVENT } from './components/AppClose'
 import { PlaybackBar } from './components/PlaybackBar'
+import { FileInputBar } from './components/FileInputBar'
 import GuideView from './views/GuideView'
 import SlidesView from './views/SlidesView'
 import { DesktopClose } from './components/DesktopClose'
@@ -765,6 +766,7 @@ export default function App() {
         <UpdateBanner />
         <ScanBanner />
         <PlaybackBar />
+        <FileInputBar />
         <DeviceBanner />
         <OverloadBanner />
         {view === 'service' && <ServiceView />}

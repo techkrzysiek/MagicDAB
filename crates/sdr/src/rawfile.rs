@@ -50,11 +50,17 @@ pub fn probe(path: &str) -> std::io::Result<FileInfo> {
     Ok(info)
 }
 
+/// No move asked for (RawFile::seek_to).
+const NO_SEEK: u64 = u64::MAX;
+
 pub struct RawFile {
     path: String,
     looping: bool,
     stop: Arc<AtomicBool>,
     position: Arc<AtomicU64>,
+    /// The sample to go on from (NO_SEEK: none), taken by the reading thread.
+    seek_to: Arc<AtomicU64>,
+    paused: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     info: Option<FileInfo>,
     frequency: u32,
@@ -69,6 +75,8 @@ impl RawFile {
             looping,
             stop: Arc::new(AtomicBool::new(false)),
             position: Arc::new(AtomicU64::new(0)),
+            seek_to: Arc::new(AtomicU64::new(NO_SEEK)),
+            paused: Arc::new(AtomicBool::new(false)),
             thread: None,
             info,
             frequency: 0,
@@ -93,15 +101,8 @@ impl InputDevice for RawFile {
             error: self.error.clone(),
             position: Some(self.position.load(Ordering::Relaxed) as f64 / SAMPLE_RATE as f64),
             duration: Some(total as f64 / SAMPLE_RATE as f64),
-            stalls: 0,
-            last_stall_ms: None,
-            stream_rate: None,
-            warning: None,
-            model: None,
-            tuner: None,
-            headerless: false,
-            antennas: Vec::new(),
-            antenna: None,
+            paused: Some(self.paused.load(Ordering::Relaxed)),
+            ..Default::default()
         }
     }
 
@@ -117,6 +118,8 @@ impl InputDevice for RawFile {
         self.stop.store(false, Ordering::Relaxed);
         let stop = self.stop.clone();
         let position = self.position.clone();
+        let seek_to = self.seek_to.clone();
+        let paused = self.paused.clone();
         let path = self.path.clone();
         let looping = self.looping;
         self.thread = Some(
@@ -133,11 +136,30 @@ impl InputDevice for RawFile {
                             return;
                         }
                         position.store(0, Ordering::Relaxed);
-                        let start = Instant::now();
+                        // (paced from here: a move or a pause starts it again)
+                        let mut start = Instant::now();
                         let mut sent = 0u64;
+                        let mut sent_at_start = 0u64;
                         loop {
                             if stop.load(Ordering::Relaxed) {
                                 return;
+                            }
+                            let to = seek_to.swap(NO_SEEK, Ordering::Relaxed);
+                            if to != NO_SEEK {
+                                let to = to.min(info.samples);
+                                if f.seek(SeekFrom::Start(info.offset + to * bps as u64)).is_err() {
+                                    return;
+                                }
+                                sent = to;
+                                position.store(sent, Ordering::Relaxed);
+                                start = Instant::now();
+                                sent_at_start = sent;
+                            }
+                            if paused.load(Ordering::Relaxed) {
+                                std::thread::sleep(Duration::from_millis(20));
+                                start = Instant::now();
+                                sent_at_start = sent;
+                                continue;
                             }
                             let n = match f.read(&mut buf) {
                                 Ok(0) | Err(_) => break,
@@ -157,7 +179,7 @@ impl InputDevice for RawFile {
                             callback(&samples);
                             sent += samples.len() as u64;
                             position.store(sent, Ordering::Relaxed);
-                            let due = Duration::from_secs_f64(sent as f64 / SAMPLE_RATE as f64);
+                            let due = Duration::from_secs_f64((sent - sent_at_start) as f64 / SAMPLE_RATE as f64);
                             let el = start.elapsed();
                             if due > el {
                                 std::thread::sleep(due - el);
@@ -188,6 +210,14 @@ impl InputDevice for RawFile {
     }
 
     fn set_gain_mode(&mut self, _mode: GainMode) {}
+
+    fn seek(&mut self, seconds: f64) {
+        self.seek_to.store((seconds.max(0.0) * SAMPLE_RATE as f64) as u64, Ordering::Relaxed);
+    }
+
+    fn set_paused(&mut self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
+    }
 }
 
 impl Drop for RawFile {

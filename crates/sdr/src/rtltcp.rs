@@ -171,6 +171,7 @@ impl InputDevice for RtlTcp {
             error: self.error.clone().or_else(|| self.shared.as_ref().and_then(|sh| sh.error.lock().ok().and_then(|e| e.clone()))),
             position: None,
             duration: None,
+            paused: None,
             stalls: self.shared.as_ref().map(|sh| sh.stalls.load(Ordering::Relaxed)).unwrap_or(0),
             last_stall_ms: self.shared.as_ref().map(|sh| sh.last_stall_ms.load(Ordering::Relaxed)).filter(|&v| v > 0),
             stream_rate: self.shared.as_ref().map(|sh| sh.rate.load(Ordering::Relaxed) as f32 / 1000.0).filter(|&v| v > 0.0),

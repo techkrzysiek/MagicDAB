@@ -1277,7 +1277,11 @@ impl Radio {
         let files: Vec<Value> = crate::rawrec::list(&self.data_dir.join(crate::rawrec::DIR), 10)
             .into_iter()
             .filter(|(n, _, _)| st.as_ref().is_none_or(|s| &s.0 != n))
-            .map(|(name, size, time)| json!({"name": name, "size": size, "time": time}))
+            .map(|(name, size, time)| {
+                let path = self.data_dir.join(crate::rawrec::DIR).join(&name);
+                let path = std::fs::canonicalize(&path).unwrap_or(path);
+                json!({"name": name, "size": size, "time": time, "path": crate::filedialog::display_path(&path)})
+            })
             .collect();
         match st {
             Some((f, pos, len)) => json!({"type": "rawRecord", "active": true, "file": f, "position": pos, "length": len, "files": files}),

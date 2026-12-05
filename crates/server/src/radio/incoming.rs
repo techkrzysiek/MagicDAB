@@ -591,6 +591,42 @@ impl Radio {
                 }
                 self.broadcast_state();
             }
+            "fileInput" => {
+                // (the recording the main receiver plays, Settings > Input device:
+                // whoever may tune moves it, as the listeners all hear it)
+                if !can_tune(&self.hub, &self.settings, client) {
+                    self.notice(client, "warning", "tuner_locked");
+                    return;
+                }
+                if self.device.status().kind != "rawfile" {
+                    return;
+                }
+                match msg["action"].as_str() {
+                    Some("seek") => {
+                        let Some(seconds) = msg["seconds"].as_f64().filter(|s| s.is_finite()) else { return };
+                        self.device.seek(seconds);
+                        // (what is queued is of the old place)
+                        self.rx.queue.reset();
+                    }
+                    Some("pause") => self.device.set_paused(true),
+                    Some("play") => self.device.set_paused(false),
+                    _ => return,
+                }
+                self.broadcast_state();
+            }
+            "pickFile" => {
+                // the system's own window to choose a recording: the program's
+                // computer only, for its admin (Windows)
+                if !self.hub.is_admin(client) || !self.hub.is_local(client) {
+                    return;
+                }
+                let label: String = msg["label"].as_str().unwrap_or("IQ").chars().take(60).collect();
+                let hub = self.hub.clone();
+                std::thread::spawn(move || {
+                    let path = crate::filedialog::open_recording(&label);
+                    hub.send(client, text(&json!({"type": "pickedFile", "path": path})));
+                });
+            }
             "fmTune" | "fmScan" => {
                 if !can_tune(&self.hub, &self.settings, client) {
                     self.notice(client, "warning", "tuner_locked");

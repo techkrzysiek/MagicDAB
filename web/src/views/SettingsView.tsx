@@ -521,6 +521,23 @@ function Receiver() {
   const ensemble = useStore((st) => st.ensemble)
   if (!s) return null
   const d = state?.device
+  // recordings to play as the input: the ones made here, and on Windows (the
+  // program's computer) any file through the system's own window
+  const windows = useStore((st) => st.update?.platform === 'windows-x64')
+  const rawFiles: { name: string; size: number; path?: string }[] = (useStore((st) => st.rawRecord?.files) ?? EMPTY).filter((f) => !!f.path)
+  const picked = useStore((st) => st.picked)
+  const askedPick = useRef(0)
+  useEffect(() => {
+    if (dev.type === 'rawFile') send({ type: 'rawRecord', action: 'list' })
+  }, [dev.type])
+  useEffect(() => {
+    // (the answer to this page's own question, once)
+    if (picked?.path && askedPick.current && picked.at >= askedPick.current) {
+      askedPick.current = 0
+      setDev({ ...dev, path: picked.path })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [picked])
   // (SoapySDR: the antenna inputs of the running receiver, and one chosen before)
   const listedAntennas = d?.kind === 'soapy' ? (d.antennas ?? []) : []
   const antennas: string[] = dev.antenna && !listedAntennas.includes(dev.antenna) ? [...listedAntennas, dev.antenna] : listedAntennas
@@ -668,8 +685,33 @@ function Receiver() {
         {dev.type === 'rawFile' && (
           <>
             <Row label={t('file_path')}>
-              <input type="text" value={dev.path} placeholder="/data/recordings/…uff" onChange={(e) => setDev({ ...dev, path: e.target.value })} />
+              <div className="set-inline">
+                <input type="text" value={dev.path} placeholder="/data/recordings/…uff" onChange={(e) => setDev({ ...dev, path: e.target.value })} />
+                {windows && isLocal() && (
+                  <button
+                    className="btn"
+                    onClick={() => {
+                      askedPick.current = Date.now()
+                      send({ type: 'pickFile', label: t('iq_recordings') })
+                    }}
+                  >
+                    {t('file_pick')}
+                  </button>
+                )}
+              </div>
             </Row>
+            {rawFiles.length > 0 && (
+              <Row label={t('file_recordings')}>
+                <select value={rawFiles.some((f) => f.path === dev.path) ? dev.path : ''} onChange={(e) => e.target.value && setDev({ ...dev, path: e.target.value })}>
+                  <option value="">{t('file_recordings_choose')}</option>
+                  {rawFiles.map((f) => (
+                    <option key={f.name} value={f.path}>
+                      {f.name} ({(f.size / 1048576).toFixed(0)} MB)
+                    </option>
+                  ))}
+                </select>
+              </Row>
+            )}
             <Row label={t('looping')}>
               <Toggle checked={!!dev.looping} onChange={(v) => setDev({ ...dev, looping: v })} />
             </Row>

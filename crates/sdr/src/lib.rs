@@ -61,6 +61,9 @@ pub struct DeviceStatus {
     /// Raw file playback position in seconds.
     pub position: Option<f64>,
     pub duration: Option<f64>,
+    /// Raw file playback stopped where it is (InputDevice::set_paused).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused: Option<bool>,
     /// Network inputs: interruptions of the sample stream (> 300 ms) and the
     /// length of the last one.
     pub stalls: u32,
@@ -124,6 +127,10 @@ pub trait InputDevice: Send {
     fn set_antenna(&mut self, _name: &str) -> bool {
         false
     }
+    /// A recording played from a file: on from `seconds` after its start.
+    fn seek(&mut self, _seconds: f64) {}
+    /// A recording played from a file: stopped where it is, or on from there.
+    fn set_paused(&mut self, _paused: bool) {}
 }
 
 /// Convert unsigned 8 bit IQ samples (RTL-SDR format) into complex floats.
