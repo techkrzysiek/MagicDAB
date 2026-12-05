@@ -3096,6 +3096,12 @@ table.table {
   background: var(--list-hover);
 }
 
+/* (what is not there now: the guide without a programme, the slides before one came) */
+.menu button:disabled {
+  color: var(--text-disabled);
+  cursor: default;
+}
+
 .menu svg {
   width: 18px;
   height: 18px;

@@ -99,7 +99,7 @@ function NavRail() {
       <span className="label">{label}</span>
     </button>
   )
-  const moreViews: View[] = ['epg', 'spi', 'tii', 'scanner', 'signal', 'linking', 'settings', 'log', 'about', 'stats', 'monitor']
+  const moreViews: View[] = ['epg', 'spi', 'catsls', 'tii', 'scanner', 'signal', 'linking', 'settings', 'log', 'about', 'stats', 'monitor']
   return (
     <nav className="rail">
       <div className="brand" title="MagicDAB">
@@ -155,6 +155,9 @@ function NavRail() {
             </button>
             <button onClick={() => go('spi')}>
               <FileCode2 /> {t('nav_spi')}
+            </button>
+            <button disabled={!hasSlides} onClick={() => go('catsls')}>
+              <GalleryVerticalEnd /> {t('nav_catsls')}
             </button>
             <button onClick={() => go('tii')}>
               <MapPinned /> {t('nav_tii')}
