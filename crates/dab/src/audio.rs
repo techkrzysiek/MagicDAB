@@ -26,6 +26,14 @@ pub struct AudioFormat {
 /// above +6 dBFS, up to +9.3 dBFS), and radios clip that, not drop it.
 const MAX_DECODED: f32 = 8.0;
 
+/// A unit at least this loud (-6 dBFS) with most of its energy at the top of
+/// the band (AudioDecoder::whistle) is a corrupted one: the SBR of HE-AAC
+/// out of step after a bad unit plays a loud whistle there (about 10 kHz,
+/// seen at full scale on weak stations, the units before and after it
+/// beyond MAX_DECODED). Programme is far from it: loud units have under a
+/// tenth of what the whistle has up there.
+const WHISTLE_PEAK: f32 = 0.5;
+
 /// The levels (from, to) of the copies that conceal lost access units in a
 /// row (AudioDecoder::conceal); silence after the last.
 const CONCEAL_STEPS: [(f32, f32); 3] = [(1.0, 0.7), (0.7, 0.4), (0.4, 0.0)];
@@ -82,6 +90,22 @@ impl BitWriter {
         }
         self.out
     }
+}
+
+/// Most of the energy of decoded samples (interleaved, `channels`) at the top
+/// of the band: the differences of neighbouring samples carry more than the
+/// samples themselves, 2 - 2 cos(2 pi f / rate) times a tone of f, which is
+/// over 1 above a sixth of the rate (8 kHz at 48 kHz). Programme stays near
+/// 0.1, the whistle of a corrupted HE-AAC unit near 1.7.
+fn whistle(pcm: &[f32], channels: usize) -> bool {
+    let ch = channels.max(1);
+    let (mut energy, mut diff) = (0f64, 0f64);
+    for i in ch..pcm.len() {
+        energy += (pcm[i] * pcm[i]) as f64;
+        let d = pcm[i] - pcm[i - ch];
+        diff += (d * d) as f64;
+    }
+    energy > 0.0 && diff > energy
 }
 
 /// Wrap an AAC access unit of DAB+ into a LOAS/LATM frame with explicit
@@ -573,16 +597,22 @@ impl AudioDecoder {
             let res = if let Kind::DabPlus { aac: Some(dec), .. } = &mut self.kind { Some(dec.decode(&au, &mut self.pcm)) } else { None };
             match res {
                 Some(Ok(info)) => {
-                    // a unit decoded far above full scale is a corrupted one that
-                    // got past the checks (+25 dBFS was seen on a listener's
-                    // meter): concealed like a bad one, not played as a bang
-                    let peak = self.pcm[before.min(self.pcm.len())..].iter().fold(0f32, |m, &v| m.max(v.abs()));
-                    if peak > MAX_DECODED {
+                    // a unit decoded far above full scale, or loud and all
+                    // whistle, is a corrupted one that got past the checks
+                    // (+25 dBFS was seen on a listener's meter): concealed like
+                    // a bad one, not played as a bang
+                    let unit = &self.pcm[before.min(self.pcm.len())..];
+                    let peak = unit.iter().fold(0f32, |m, &v| m.max(v.abs()));
+                    if peak > MAX_DECODED || (peak > WHISTLE_PEAK && whistle(unit, info.channels as usize)) {
                         self.pcm.truncate(before);
                         self.stats.decode_errors += 1;
                         log::debug!("AAC: a unit decoded to {:+.1} dBFS, concealed", 20.0 * peak.log10());
                         self.conceal(fmt.sample_rate(), samples, out);
-                        // (the decoder's state may be off for the next unit too)
+                        // the decoder's state is off for the next units too (they
+                        // whistle on): a new one, which starts as at the start
+                        if let Kind::DabPlus { aac, .. } = &mut self.kind {
+                            *aac = None;
+                        }
                         self.mute_frames = self.mute_frames.max(1);
                         self.fade_in = true;
                         continue;
@@ -678,5 +708,33 @@ impl AudioDecoder {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One unit (1920 samples, stereo) of a tone of `f` Hz at 48 kHz.
+    fn tone(f: f32, amplitude: f32) -> Vec<f32> {
+        (0..1920)
+            .flat_map(|i| {
+                let v = amplitude * (2.0 * std::f32::consts::PI * f * i as f32 / 48_000.0).sin();
+                [v, v]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_whistle_at_the_top_of_the_band_is_told_from_programme() {
+        assert!(whistle(&tone(10_000.0, 0.9), 2));
+        assert!(!whistle(&tone(1_000.0, 0.9), 2));
+        // programme: most of it low, some of it bright
+        let low = tone(150.0, 0.6);
+        let mid = tone(2_500.0, 0.2);
+        let top = tone(11_000.0, 0.1);
+        let mix: Vec<f32> = (0..low.len()).map(|i| low[i] + mid[i] + top[i]).collect();
+        assert!(!whistle(&mix, 2));
+        assert!(!whistle(&[0.0; 3840], 2));
     }
 }
