@@ -549,8 +549,40 @@ fn device_problem(e: &str) -> &'static str {
     } else if e.contains("librtlsdr not found") {
         "library"
     } else if e.starts_with("SoapySDR held") {
-        "held"
+        // (what to do first: start the SDRplay API service, then try again)
+        if e.contains("SDRplay API service disabled") {
+            "held_sdrplay_disabled"
+        } else if e.contains("SDRplay API service stopped") {
+            "held_sdrplay_stopped"
+        } else {
+            "held"
+        }
+    } else if e.starts_with("SDRplay API service disabled") {
+        "sdrplay_disabled"
+    } else if e.starts_with("SDRplay API service stopped") {
+        "sdrplay_stopped"
     } else {
         "other"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::device_problem;
+
+    #[test]
+    fn a_stopped_sdrplay_api_service_is_told_apart_from_a_crash() {
+        assert_eq!(
+            device_problem("SDRplay API service disabled: start it (Windows Services, SDRplay API Service, startup type Automatic)"),
+            "sdrplay_disabled"
+        );
+        assert_eq!(
+            device_problem("SDRplay API service stopped: start it (Windows Services, SDRplay API Service, startup type Automatic)"),
+            "sdrplay_stopped"
+        );
+        let held = "SoapySDR held: MagicDAB ended while closing \"driver=sdrplay\", the driver crashed?";
+        assert_eq!(device_problem(&format!("{held} (SDRplay API service disabled)")), "held_sdrplay_disabled");
+        assert_eq!(device_problem(&format!("{held} (SDRplay API service stopped)")), "held_sdrplay_stopped");
+        assert_eq!(device_problem(&format!("{held} (SDRplay: is the SDRplay API service running?)")), "held");
     }
 }

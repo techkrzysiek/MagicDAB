@@ -256,11 +256,12 @@ function DeviceBanner() {
   const p = useStore((s) => s.state?.deviceProblem)
   const w = useStore((s) => s.state?.device?.warning)
   const admin = useStore((s) => s.admin)
-  // (a SoapySDR driver took the program down: the admin may try it again)
-  if (p === 'held')
+  // (a SoapySDR driver took the program down: the admin may try it again,
+  // after starting the SDRplay API service where it is down)
+  if (p === 'held' || p?.startsWith('held_'))
     return (
       <div className="banner">
-        {t('dev_problem_held')}{' '}
+        {t(`dev_problem_${p}`)}{' '}
         {admin && (
           <button className="btn" onClick={() => send({ type: 'deviceRetry' })}>
             {t('dev_retry')}

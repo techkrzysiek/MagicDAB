@@ -82,6 +82,12 @@ the receiver of the settings is not opened, and the page says so, with **Try
 again** for the admin (choosing a SoapySDR receiver in Settings > Receiver
 tries again too). Start the SDRplay API service (or fix the driver) first.
 
+On Windows MagicDAB also looks at the SDRplay API service itself. When it is
+stopped or disabled (one user's had been set to Disabled by another program),
+the RSP is not opened, and when it stops while the RSP is open, MagicDAB does
+not close the receiver (closing it is what crashed): the page says which it
+is, and once the service runs again MagicDAB opens the receiver by itself.
+
 ## Limits
 
 - 2.048 MS/s is needed exactly: a receiver that cannot do it (e.g. an Airspy

@@ -281,9 +281,126 @@ pub mod guard {
         }
     }
 
-    /// The error of a receiver not opened while held.
+    /// The error of a receiver not opened while held (with the state of the
+    /// SDRplay API service where it is known to be down: outgoing.rs tells it
+    /// the interface).
     pub fn error(what: &str) -> String {
-        format!("SoapySDR held: MagicDAB ended while {what}, the driver crashed? (SDRplay: is the SDRplay API service running?)")
+        let service = if what.to_ascii_lowercase().contains("sdrplay") { super::sdrplay_service().note() } else { None };
+        match service {
+            Some(n) => format!("SoapySDR held: MagicDAB ended while {what}, the driver crashed? ({n})"),
+            None => {
+                format!("SoapySDR held: MagicDAB ended while {what}, the driver crashed? (SDRplay: is the SDRplay API service running?)")
+            }
+        }
+    }
+}
+
+/// The SDRplay API service of Windows, which the SDRplay driver talks to. When it
+/// stops, the receiver sends nothing, and closing it took MagicDAB down (a
+/// user's service had been set to Disabled by some other program).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SdrplayService {
+    Running,
+    Stopped,
+    Disabled,
+    /// Not Windows, no such service, or not to be asked.
+    Unknown,
+}
+
+impl SdrplayService {
+    /// What an error says of a service that is down (outgoing.rs: the kind of problem).
+    pub fn note(self) -> Option<&'static str> {
+        match self {
+            SdrplayService::Stopped => Some("SDRplay API service stopped"),
+            SdrplayService::Disabled => Some("SDRplay API service disabled"),
+            _ => None,
+        }
+    }
+}
+
+pub fn sdrplay_service() -> SdrplayService {
+    #[cfg(windows)]
+    {
+        win_service::state()
+    }
+    #[cfg(not(windows))]
+    {
+        SdrplayService::Unknown
+    }
+}
+
+#[cfg(windows)]
+mod win_service {
+    use super::SdrplayService;
+    use std::ffi::c_void;
+
+    /// SERVICE_STATUS
+    #[repr(C)]
+    #[derive(Default)]
+    struct ServiceStatus {
+        service_type: u32,
+        current_state: u32,
+        controls_accepted: u32,
+        win32_exit_code: u32,
+        service_specific_exit_code: u32,
+        check_point: u32,
+        wait_hint: u32,
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn OpenSCManagerW(machine: *const u16, database: *const u16, access: u32) -> *mut c_void;
+        fn OpenServiceW(manager: *mut c_void, name: *const u16, access: u32) -> *mut c_void;
+        fn GetServiceKeyNameW(manager: *mut c_void, display_name: *const u16, key: *mut u16, len: *mut u32) -> i32;
+        fn QueryServiceStatus(service: *mut c_void, status: *mut ServiceStatus) -> i32;
+        fn QueryServiceConfigW(service: *mut c_void, config: *mut c_void, size: u32, needed: *mut u32) -> i32;
+        fn CloseServiceHandle(handle: *mut c_void) -> i32;
+    }
+
+    const SC_MANAGER_CONNECT: u32 = 0x0001;
+    const SERVICE_QUERY_CONFIG: u32 = 0x0001;
+    const SERVICE_QUERY_STATUS: u32 = 0x0004;
+    const SERVICE_RUNNING: u32 = 4;
+    const SERVICE_DISABLED: u32 = 4;
+
+    pub fn state() -> SdrplayService {
+        let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let access = SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG;
+        unsafe {
+            let manager = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
+            if manager.is_null() {
+                return SdrplayService::Unknown;
+            }
+            let mut service = OpenServiceW(manager, wide("SDRplayAPIService").as_ptr(), access);
+            if service.is_null() {
+                // (its key name from the name the Services window shows)
+                let mut key = [0u16; 257];
+                let mut len = 256u32;
+                if GetServiceKeyNameW(manager, wide("SDRplay API Service").as_ptr(), key.as_mut_ptr(), &mut len) != 0 {
+                    service = OpenServiceW(manager, key.as_ptr(), access);
+                }
+            }
+            if service.is_null() {
+                CloseServiceHandle(manager);
+                return SdrplayService::Unknown;
+            }
+            let mut status = ServiceStatus::default();
+            let running = QueryServiceStatus(service, &mut status) != 0 && status.current_state == SERVICE_RUNNING;
+            // QUERY_SERVICE_CONFIGW (8 KB at most): its start type is the second u32
+            let mut config = vec![0u64; 1024];
+            let mut needed = 0u32;
+            let disabled = QueryServiceConfigW(service, config.as_mut_ptr() as *mut c_void, (config.len() * 8) as u32, &mut needed) != 0
+                && *(config.as_ptr() as *const u32).add(1) == SERVICE_DISABLED;
+            CloseServiceHandle(service);
+            CloseServiceHandle(manager);
+            if running {
+                SdrplayService::Running
+            } else if disabled {
+                SdrplayService::Disabled
+            } else {
+                SdrplayService::Stopped
+            }
+        }
     }
 }
 
@@ -542,6 +659,11 @@ pub struct SoapySdr {
 unsafe impl Send for SoapySdr {}
 
 impl SoapySdr {
+    /// An SDRplay: known from its gains once open, from the arguments before.
+    fn is_sdrplay(&self) -> bool {
+        self.sdrplay || self.args.to_ascii_lowercase().contains("sdrplay")
+    }
+
     /// `args`: SoapySDR device arguments ("driver=sdrplay", "driver=airspy,serial=…"), empty for the first receiver found.
     pub fn new(args: String, bias_tee: bool, antenna: String) -> Self {
         SoapySdr {
@@ -621,6 +743,13 @@ impl SoapySdr {
         let api = api()?;
         if let Some(what) = guard::held() {
             return Err(guard::error(&what));
+        }
+        // (the SDRplay API service down: the receiver would send nothing, and
+        // closing it again could crash; MagicDAB tries again by itself)
+        if self.is_sdrplay() {
+            if let Some(n) = sdrplay_service().note() {
+                return Err(format!("{n}: start it (Windows Services, SDRplay API Service, startup type Automatic)"));
+            }
         }
         // (until it streamed for a while, read_thread; an error: start())
         guard::mark(&format!("opening \"{}\"", self.args.trim()));
@@ -821,6 +950,15 @@ impl InputDevice for SoapySdr {
         // (the read thread returns within its timeout)
         if let Some(t) = self.thread.take() {
             let _ = t.join();
+        }
+        // Closing the receiver of a stopped SDRplay API service took MagicDAB
+        // down: it is left as it is, never used again (opened anew once the
+        // service runs).
+        if self.is_sdrplay() {
+            if let Some(n) = sdrplay_service().note() {
+                log::warn!("SoapySDR: {n}, the receiver is not closed (closing it crashed the driver)");
+                return;
+            }
         }
         if let Ok(api) = api() {
             guard::mark(&format!("closing \"{}\"", self.args.trim()));

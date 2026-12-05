@@ -110,8 +110,8 @@ impl PadDecoder {
             // subfield of the previous field. With DAB+ the X-PAD length is
             // known exactly; a short X-PAD field holds 4 bytes then (3 after a
             // CI); a variable one is as long as the whole previous field, CI
-            // list included (EN 300 401 7.4.2.1, as DABlin reads it: an MP2
-            // encoder sending 32 byte fields lost the rest of each one).
+            // list included (EN 300 401 7.4.2.1: an MP2 encoder sending 32
+            // byte fields lost the rest of each one).
             let len = if exact {
                 xpad_len
             } else if xpad_ind == 1 {

@@ -3,7 +3,7 @@
 //! listened to, the texts of the other stations and the data services
 //! anyway; the sub-channels left are decoded here. An ETI file is a
 //! fortieth of the IQ samples (about 15 MB a minute), plays back in this
-//! program and in DABlin or the ODR tools.
+//! program and in any program that reads ETI.
 
 use crate::consts::CIFS_PER_FRAME;
 use crate::ensemble::Ensemble;

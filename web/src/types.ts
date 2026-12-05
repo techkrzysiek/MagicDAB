@@ -124,7 +124,20 @@ export interface RadioState {
   frequency: number
   device: DeviceStatus
   /** why the tuner does not work (radio/outgoing.rs device_problem), null when it does */
-  deviceProblem?: 'access' | 'busy' | 'missing' | 'driver' | 'unzip' | 'library' | 'held' | 'other' | null
+  deviceProblem?:
+    | 'access'
+    | 'busy'
+    | 'missing'
+    | 'driver'
+    | 'unzip'
+    | 'library'
+    | 'held'
+    | 'held_sdrplay_stopped'
+    | 'held_sdrplay_disabled'
+    | 'sdrplay_stopped'
+    | 'sdrplay_disabled'
+    | 'other'
+    | null
   deviceConfig: any
   gain: any
   scan: ScanState | null
