@@ -1611,9 +1611,12 @@ fn timing_residual(ccur: &[Complex32], active: &[usize], resid: &mut [Complex32]
 /// The more sensitive demodulation (off by default, a setting): the sample
 /// clock drift learnt from the data symbols, soft bits from summed
 /// likelihoods, every carrier weighed by its own noise, a cleaner channel
-/// estimate. About 0.3 to 0.5 dB more sensitive, a fifth more work for the
-/// demodulator. MAGICDAB_DDTIMING, MAGICDAB_EXACTLLR, MAGICDAB_CNOISE and
-/// MAGICDAB_CHESTTH set each part apart (comparisons).
+/// estimate, and DAB+ decoded a second time with what Reed-Solomon corrected
+/// known (receiver.rs). About 0.3 to 0.5 dB more sensitive, and about 0.4 dB
+/// more from the second decoding; a fifth more work for the demodulator, up
+/// to a tenth more for the decoding near the edge of reception.
+/// MAGICDAB_DDTIMING, MAGICDAB_EXACTLLR, MAGICDAB_CNOISE, MAGICDAB_CHESTTH and
+/// MAGICDAB_RSFEEDBACK set each part apart (comparisons).
 static SENSITIVE: AtomicBool = AtomicBool::new(false);
 
 /// Turns the more sensitive demodulation on or off (from the next frame).
@@ -1626,7 +1629,7 @@ pub fn sensitive() -> bool {
 }
 
 /// A switch from the environment (comparisons), else the setting.
-fn env_or_sensitive(name: &'static str, cell: &'static std::sync::OnceLock<Option<bool>>) -> bool {
+pub(crate) fn env_or_sensitive(name: &'static str, cell: &'static std::sync::OnceLock<Option<bool>>) -> bool {
     cell.get_or_init(|| std::env::var(name).ok().map(|v| v != "0")).unwrap_or_else(sensitive)
 }
 

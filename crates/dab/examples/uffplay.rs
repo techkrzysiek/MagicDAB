@@ -249,9 +249,11 @@ fn main() {
                     if std::env::var("AULOG").is_ok() && Some(key.sid) == sid {
                         let prev: magicdab_dab::audio::AudioStats = stats.get(&key.sid).cloned().unwrap_or_default();
                         println!(
-                            "t={:.1}s superframes {} au_err +{} rs_uncorr +{} rs_corr +{}",
+                            "frame {frame} ({:.2} s of signal) after {:.1}s: superframes {} au_ok {} au_err +{} rs_uncorr +{} rs_corr +{}",
+                            frame as f64 * 0.096,
                             started.elapsed().as_secs_f64(),
                             s.superframes,
+                            s.au_ok,
                             s.au_errors - prev.au_errors,
                             s.rs_uncorrectable - prev.rs_uncorrectable,
                             s.rs_corrected_bytes - prev.rs_corrected_bytes
@@ -415,7 +417,7 @@ fn main() {
             if let Some(st) = stats.get(&s.sid) {
                 let fmt = formats.get(&s.sid);
                 println!(
-                    "      audio: {} {} Hz ch={} | superframes {} AU ok {} err {} (erasures {}, list codewords {}) | RS corrected {} ({} bits) uncorrectable {} / {} | out {:.1}s",
+                    "      audio: {} {} Hz ch={} | superframes {} AU ok {} err {} (erasures {}, list codewords {}, second decoding {} from {} codewords) | RS corrected {} ({} bits) uncorrectable {} / {} | out {:.1}s",
                     fmt.map(|f| f.codec.as_str()).unwrap_or("?"),
                     fmt.map(|f| f.sample_rate).unwrap_or(0),
                     fmt.map(|f| f.channels).unwrap_or(0),
@@ -424,6 +426,8 @@ fn main() {
                     st.au_errors,
                     st.au_from_erasures,
                     st.rs_list_codewords,
+                    st.au_from_feedback,
+                    st.rs_feedback_codewords,
                     st.rs_corrected_bytes,
                     st.rs_corrected_bits,
                     st.rs_uncorrectable,

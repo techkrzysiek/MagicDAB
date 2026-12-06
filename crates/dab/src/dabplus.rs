@@ -2,6 +2,7 @@
 //! extraction (ETSI TS 102 563).
 
 use crate::crc::{check_crc16, check_firecode};
+use crate::msc::SoftHistory;
 use crate::rs::ReedSolomon;
 use serde::Serialize;
 
@@ -72,6 +73,11 @@ pub struct DabPlusStats {
     pub au_from_erasures: u64,
     /// Codewords corrected with competing decodings of the Viterbi decoder.
     pub rs_list_codewords: u64,
+    /// Codewords Reed-Solomon corrected after a second Viterbi decoding with
+    /// the bytes of the corrected ones known (`feedback`), and access units
+    /// read only after it (in au_ok).
+    pub rs_feedback_codewords: u64,
+    pub au_from_feedback: u64,
 }
 
 /// A competing decoding of a few bytes of a logical frame (list Viterbi):
@@ -100,6 +106,18 @@ const SOFT_MAX_FAILED: usize = 4;
 /// of the Viterbi decoder next, 6 and 8 last; never 10.
 const ERASE_TRIES: [usize; 2] = [2, 4];
 const ERASE_LAST: [usize; 2] = [6, 8];
+
+/// Second Viterbi decodings of a superframe at most (`feedback`): each one
+/// only after the one before made more codewords correctable.
+const FEEDBACK_ROUNDS: usize = 3;
+
+/// What made a view of the superframe (for the statistics of its access units).
+#[derive(Clone, Copy, PartialEq)]
+enum Src {
+    Plain,
+    Erasures,
+    Feedback,
+}
 
 pub struct AccessUnit<'a> {
     pub data: &'a [u8],
@@ -271,6 +289,116 @@ impl SuperframeDecoder {
         any
     }
 
+    /// Codewords that failed rs_correct, tried again after a second Viterbi
+    /// decoding of the superframe's logical frames with the bytes of the
+    /// codewords that are corrected taken as sure. A codeword has every s-th
+    /// byte of the superframe, and the Viterbi decoder errs in bursts of
+    /// bytes: the sure bytes cut through the bursts, which leaves the other
+    /// codewords fewer wrong bytes. Again while more codewords come out, up to
+    /// FEEDBACK_ROUNDS times. Returns the codewords still failed, with `sf`
+    /// and `margins` as decoded last; None if nothing could be decoded again
+    /// (both as before).
+    fn feedback(&mut self, failed: &[usize], soft: &mut SoftHistory, count_stats: bool) -> Option<Vec<usize>> {
+        let s = self.frame_len / 24;
+        if failed.is_empty() || failed.len() >= s {
+            return None;
+        }
+        let mut failed = failed.to_vec();
+        let mut done = false;
+        let mut known = vec![false; self.frame_len];
+        let (mut out, mut margins) = (Vec::new(), Vec::new());
+        for _ in 0..FEEDBACK_ROUNDS {
+            let mut again = self.sf.clone();
+            let mut sure = self.margins.clone();
+            for slot in 0..5 {
+                let base = slot * self.frame_len;
+                for (i, k) in known.iter_mut().enumerate() {
+                    *k = !failed.contains(&((base + i) % s));
+                }
+                if !soft.redecode(slot, &self.sf[base..base + self.frame_len], &known, &mut out, &mut margins)
+                    || out.len() != self.frame_len
+                {
+                    return done.then_some(failed);
+                }
+                for i in (0..self.frame_len).filter(|&i| !known[i]) {
+                    again[base + i] = out[i];
+                    sure[base + i] = margins.get(i).copied().unwrap_or(u16::MAX);
+                }
+            }
+            let mut still = Vec::new();
+            let mut cw = [0u8; 120];
+            for &j in &failed {
+                for (k, c) in cw.iter_mut().enumerate() {
+                    *c = again[j + s * k];
+                }
+                if self.rs.decode(&mut cw).is_some() {
+                    for (k, &c) in cw.iter().enumerate() {
+                        again[j + s * k] = c;
+                    }
+                    if count_stats {
+                        self.stats.rs_feedback_codewords += 1;
+                    }
+                } else {
+                    still.push(j);
+                }
+            }
+            // (also with no codeword more: the bytes decoded with the sure ones
+            // around them are the better ones for the erasures to follow)
+            self.sf = again;
+            self.margins = sure;
+            done = true;
+            let more = still.len() < failed.len();
+            failed = still;
+            if failed.is_empty() || !more {
+                break;
+            }
+        }
+        done.then_some(failed)
+    }
+
+    /// The superframe's access units as (start, end) in a view of it whose
+    /// header holds (its fire code), with the audio format; None with a
+    /// header that does not.
+    fn layout(&self, view: &[u8]) -> Option<(AacFormat, Vec<(usize, usize)>)> {
+        if !check_firecode(view) {
+            return None;
+        }
+        Some(Self::layout_of(&view[..11], self.frame_len))
+    }
+
+    fn layout_of(head: &[u8], frame_len: usize) -> (AacFormat, Vec<(usize, usize)>) {
+        let h = head[2];
+        let format =
+            AacFormat { dac_48k: h & 0x40 != 0, sbr: h & 0x20 != 0, stereo: h & 0x10 != 0, ps: h & 0x08 != 0, mpeg_surround: h & 0x07 };
+        let num = format.num_aus();
+        let mut starts = [0usize; 7];
+        starts[0] = match num {
+            2 => 5,
+            3 => 6,
+            4 => 8,
+            _ => 11,
+        };
+        // 12 bit AU start addresses from byte 3
+        for n in 1..num {
+            let bit = (n - 1) * 12;
+            let byte = 3 + bit / 8;
+            let v = ((head[byte] as usize) << 8) | head[byte + 1] as usize;
+            starts[n] = if bit % 8 == 0 { v >> 4 } else { v & 0x0FFF };
+        }
+        starts[num] = frame_len / 24 * 110;
+        (format, (0..num).map(|n| (starts[n], starts[n + 1])).collect())
+    }
+
+    /// Every access unit of the superframe is read (its CRC holds) in `sf` or,
+    /// with `erased`, in the copy corrected with erasures.
+    fn all_read(&self, erased: bool) -> bool {
+        let data_len = self.frame_len / 24 * 110;
+        let Some((_, aus)) = self.layout(&self.sf).or_else(|| erased.then(|| self.layout(&self.erased)).flatten()) else { return false };
+        aus.iter().all(|&(a, b)| {
+            a < b && b <= data_len && b - a >= 2 && (check_crc16(&self.sf[a..b]) || (erased && check_crc16(&self.erased[a..b])))
+        })
+    }
+
     fn rs_correct(&mut self, count_stats: bool) -> Vec<usize> {
         let s = self.frame_len / 24; // bitrate / 8
         let mut cw = [0u8; 120];
@@ -310,23 +438,26 @@ impl SuperframeDecoder {
     /// Feed one logical frame (bitrate * 3 bytes); `on_au` receives the access
     /// units of every complete superframe.
     pub fn push(&mut self, frame: &[u8], on_au: impl FnMut(AacFormat, AccessUnit)) {
-        self.push_soft(frame, None, None, on_au);
+        self.push_soft(frame, None, None, None, on_au);
     }
 
     /// `push_soft` without competing decodings.
     pub fn push_with_margins(&mut self, frame: &[u8], margins: Option<&[u16]>, on_au: impl FnMut(AacFormat, AccessUnit)) {
-        self.push_soft(frame, margins, None, on_au);
+        self.push_soft(frame, margins, None, None, on_au);
     }
 
     /// `push` with how sure the Viterbi decoder was of each byte of the frame
     /// (Viterbi::decode_reliable) and its competing decodings (list Viterbi):
     /// codewords Reed-Solomon cannot correct are tried again with their least
-    /// sure bytes erased, then with the competing decodings put in.
+    /// sure bytes erased, then with the competing decodings put in. With the
+    /// soft bits of the frames (`soft`, the frame just pushed its newest), what
+    /// is still wrong then is decoded a second time (`feedback`).
     pub fn push_soft(
         &mut self,
         frame: &[u8],
         margins: Option<&[u16]>,
         fixes: Option<&[ByteFix]>,
+        mut soft: Option<&mut SoftHistory>,
         mut on_au: impl FnMut(AacFormat, AccessUnit),
     ) {
         if frame.len() != self.frame_len {
@@ -360,6 +491,19 @@ impl SuperframeDecoder {
             if !found {
                 found = self.erasure_correct(&failed, false) && check_firecode(&self.erased);
             }
+            // (where the superframes are is known: the header is worth a second decoding)
+            if !found && self.synced {
+                if let Some(soft) = soft.as_deref_mut() {
+                    if let Some(still) = self.feedback(&failed, soft, false) {
+                        found = check_firecode(&self.sf) || {
+                            let fixes = std::mem::take(&mut self.window_fixes);
+                            let e = self.erasure_correct(&still, false) && check_firecode(&self.erased);
+                            self.window_fixes = fixes;
+                            e
+                        };
+                    }
+                }
+            }
         }
         if !found {
             if std::env::var("SFDEBUG").is_ok() {
@@ -392,57 +536,75 @@ impl SuperframeDecoder {
         }
         self.fails = 0;
         self.sf.copy_from_slice(&self.window);
+        self.margins.copy_from_slice(&self.window_margins);
         let failed = self.rs_correct(true);
-        let erased = self.erasure_correct(&failed, true);
+        let mut erased = self.erasure_correct(&failed, true);
         self.stats.superframes += 1;
 
-        // the header as corrected, else with erasures, else as received
-        let mut head = [0u8; 11];
-        let src = if check_firecode(&self.sf) {
-            &self.sf
-        } else if erased && check_firecode(&self.erased) {
-            &self.erased
-        } else {
-            &self.window
-        };
-        head.copy_from_slice(&src[..11]);
-        let h = head[2];
-        let format =
-            AacFormat { dac_48k: h & 0x40 != 0, sbr: h & 0x20 != 0, stereo: h & 0x10 != 0, ps: h & 0x08 != 0, mpeg_surround: h & 0x07 };
-        self.format = Some(format);
-        let num = format.num_aus();
-        let mut starts = [0usize; 7];
-        starts[0] = match num {
-            2 => 5,
-            3 => 6,
-            4 => 8,
-            _ => 11,
-        };
-        // 12 bit AU start addresses from byte 3
-        for n in 1..num {
-            let bit = (n - 1) * 12;
-            let byte = 3 + bit / 8;
-            let v = ((head[byte] as usize) << 8) | head[byte + 1] as usize;
-            starts[n] = if bit % 8 == 0 { v >> 4 } else { v & 0x0FFF };
+        // access units still not read: a second Viterbi decoding with the bytes
+        // of the corrected codewords known; the superframe as it was is kept
+        // beside it (what was read stays read)
+        let mut before: Option<(Vec<u8>, Option<Vec<u8>>)> = None;
+        if let Some(soft) = soft.filter(|_| !failed.is_empty() && !self.all_read(erased)) {
+            let was = (self.sf.clone(), erased.then(|| self.erased.clone()));
+            if let Some(still) = self.feedback(&failed, soft, true) {
+                // (the competing decodings are of the first decoding)
+                let fixes = std::mem::take(&mut self.window_fixes);
+                erased = self.erasure_correct(&still, false);
+                self.window_fixes = fixes;
+                before = Some(was);
+            }
         }
-        let data_len = self.frame_len / 24 * 110;
-        starts[num] = data_len;
-        for n in 0..num {
-            let (a, b) = (starts[n], starts[n + 1]);
+        // the views of the superframe, the earliest way of reading it first
+        let mut views: Vec<(&[u8], Src)> = Vec::with_capacity(4);
+        match &before {
+            Some((sf0, erased0)) => {
+                views.push((sf0.as_slice(), Src::Plain));
+                if let Some(e) = erased0 {
+                    views.push((e.as_slice(), Src::Erasures));
+                }
+                views.push((self.sf.as_slice(), Src::Feedback));
+                if erased {
+                    views.push((self.erased.as_slice(), Src::Feedback));
+                }
+            }
+            None => {
+                views.push((self.sf.as_slice(), Src::Plain));
+                if erased {
+                    views.push((self.erased.as_slice(), Src::Erasures));
+                }
+            }
+        }
+
+        // the header as corrected (the first view it holds in), else as received
+        let frame_len = self.frame_len;
+        let (format, aus) = views
+            .iter()
+            .find(|v| check_firecode(v.0))
+            .map(|v| Self::layout_of(&v.0[..11], frame_len))
+            .unwrap_or_else(|| Self::layout_of(&self.window[..11], frame_len));
+        self.format = Some(format);
+        let data_len = frame_len / 24 * 110;
+        for (n, &(a, b)) in aus.iter().enumerate() {
             if a >= b || b > data_len || b - a < 2 {
                 self.stats.au_errors += 1;
                 on_au(format, AccessUnit { data: &[], crc_ok: false });
                 continue;
             }
-            let mut au = &self.sf[a..b];
-            let mut ok = check_crc16(au);
-            // (an access unit the erasures put right; one right already stays,
-            // as erasures may also have spoilt some of its bytes)
-            if !ok && erased && check_crc16(&self.erased[a..b]) {
-                au = &self.erased[a..b];
-                ok = true;
-                self.stats.au_from_erasures += 1;
-            }
+            // (an access unit right in an earlier view stays: erasures and the
+            // second decoding may also have spoilt some of its bytes)
+            let read = views.iter().find(|v| check_crc16(&v.0[a..b]));
+            let (au, ok) = match read {
+                Some(&(view, src)) => {
+                    match src {
+                        Src::Plain => {}
+                        Src::Erasures => self.stats.au_from_erasures += 1,
+                        Src::Feedback => self.stats.au_from_feedback += 1,
+                    }
+                    (&view[a..b], true)
+                }
+                None => (&self.sf[a..b], false),
+            };
             if !ok && std::env::var("SFDEBUG").is_ok() {
                 eprintln!("SF {} AU {} CRC error (frames {})", self.stats.superframes, n, self.frames);
             }
@@ -559,7 +721,7 @@ mod tests {
             let mut got = Vec::new();
             for f in 0..5 {
                 let fx = with.then_some(fixes[f].as_slice());
-                d.push_soft(&bad[f * 96..(f + 1) * 96], Some(&margins[f * 96..(f + 1) * 96]), fx, |_, au| {
+                d.push_soft(&bad[f * 96..(f + 1) * 96], Some(&margins[f * 96..(f + 1) * 96]), fx, None, |_, au| {
                     got.push((au.crc_ok, au.data.to_vec()))
                 });
             }
@@ -572,6 +734,80 @@ mod tests {
         assert_eq!(fixed[0].1, sf[5..218]);
         assert_eq!(fixed[1].1, sf[220..438]);
         assert_eq!(stats.rs_list_codewords, 1);
+    }
+
+    /// The soft bits of a logical frame as received: the frame with its energy
+    /// dispersal, encoded with the mother code, noise of deviation `sigma`
+    /// added to the +-32 of its bits.
+    fn received(frame: &[u8], sigma: f32, seed: &mut u32) -> Vec<i8> {
+        let prbs = crate::crc::prbs(frame.len() * 8);
+        let bits: Vec<u8> = frame.iter().flat_map(|&b| (0..8).map(move |i| (b >> (7 - i)) & 1)).zip(&prbs).map(|(b, p)| b ^ p).collect();
+        crate::viterbi::encode(&bits)
+            .iter()
+            .map(|&c| {
+                // (four uniform numbers added: near enough to Gaussian)
+                let mut n = 0f32;
+                for _ in 0..4 {
+                    *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    n += (*seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5;
+                }
+                let level = if c == 0 { 32.0 } else { -32.0 };
+                (level + n * 3f32.sqrt() * sigma).round().clamp(-127.0, 127.0) as i8
+            })
+            .collect()
+    }
+
+    /// `count` superframes received with noise: the access units read (two in
+    /// each) without and with the second decoding, and the statistics of the latter.
+    fn read_with_noise(sigma: f32, count: usize) -> (usize, usize, DabPlusStats) {
+        let sf = superframe();
+        let mut seed = 2024u32;
+        let mut v = crate::viterbi::Viterbi::new();
+        let (mut plain, mut again) = (SuperframeDecoder::new(32), SuperframeDecoder::new(32));
+        let mut history = SoftHistory::new(96 * 8);
+        let prbs = crate::crc::prbs(96 * 8);
+        let (mut a, mut b) = (0usize, 0usize);
+        // (the first one clean: both decoders know where the superframes are)
+        for n in 0..=count {
+            for f in 0..5 {
+                let soft = received(&sf[f * 96..(f + 1) * 96], if n == 0 { 0.0 } else { sigma }, &mut seed);
+                let (mut bits, mut margins) = (Vec::new(), Vec::new());
+                v.decode_reliable(&soft, &mut bits, &mut margins);
+                for (x, p) in bits.iter_mut().zip(&prbs) {
+                    *x ^= p;
+                }
+                let mut frame = Vec::new();
+                crate::crc::pack_bits(&bits, &mut frame);
+                history.push(&soft);
+                let counted = (n > 0) as usize;
+                plain.push_soft(&frame, Some(&margins), None, None, |_, au| a += counted * au.crc_ok as usize);
+                again.push_soft(&frame, Some(&margins), None, Some(&mut history), |_, au| b += counted * au.crc_ok as usize);
+            }
+        }
+        (a, b, again.stats)
+    }
+
+    /// Superframes at the edge of reception (some codewords corrected, others
+    /// not): the second Viterbi decoding with the corrected codewords' bytes
+    /// known reads access units the first one with erasures does not, and
+    /// loses none of those.
+    #[test]
+    fn a_second_decoding_with_the_corrected_codewords_known_reads_more() {
+        let mut table = Vec::new();
+        let (mut all_a, mut all_b, mut fed) = (0, 0, 0);
+        for sigma in [36.0f32, 38.0, 40.0, 42.0, 44.0, 46.0] {
+            let (a, b, st) = read_with_noise(sigma, 150);
+            assert!(b >= a, "noise {sigma}: {b} access units with the second decoding, {a} without");
+            table.push(format!(
+                "noise {sigma}: {a} -> {b} of 300 ({} from the second decoding, {} codewords)",
+                st.au_from_feedback, st.rs_feedback_codewords
+            ));
+            all_a += a;
+            all_b += b;
+            fed += st.au_from_feedback;
+        }
+        println!("{}", table.join("\n"));
+        assert!(all_b > all_a && fed > 0, "nothing gained:\n{}", table.join("\n"));
     }
 
     #[test]

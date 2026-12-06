@@ -118,6 +118,14 @@ fn erasures() -> bool {
     *V.get_or_init(|| std::env::var("MAGICDAB_ERASURES").map(|v| v != "0").unwrap_or(true))
 }
 
+/// A second Viterbi decoding of DAB+ superframes with the bytes of the codewords
+/// Reed-Solomon corrected known: part of the more sensitive demodulation
+/// (ofdm::sensitive); MAGICDAB_RSFEEDBACK sets it apart (comparisons).
+fn rs_feedback() -> bool {
+    static V: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    crate::ofdm::env_or_sensitive("MAGICDAB_RSFEEDBACK", &V)
+}
+
 /// Competing decodings of the Viterbi decoder for DAB+ (MAGICDAB_LISTVITERBI=0: off).
 fn list_viterbi() -> bool {
     use std::sync::OnceLock;
@@ -421,8 +429,10 @@ impl ActiveService {
         // tried again with the bytes the Viterbi decoder was least sure of erased)
         let margins = audio.wants_margins() && erasures();
         let list = margins && list_viterbi();
+        let again = margins && rs_feedback();
         dec.set_margins(margins);
         dec.set_alternatives(list);
+        dec.set_keep_soft(again);
         for c in 0..CIFS_PER_FRAME {
             let cif = &msc[c * CIF_BITS..(c + 1) * CIF_BITS];
             let t = Instant::now();
@@ -430,7 +440,13 @@ impl ActiveService {
             let t2 = Instant::now();
             took.channel += t2 - t;
             if let Some(data) = data {
-                audio.push_soft(&data, margins.then_some(dec.margins.as_slice()), list.then_some(dec.fixes.as_slice()), &mut events);
+                audio.push_soft(
+                    &data,
+                    margins.then_some(dec.margins.as_slice()),
+                    list.then_some(dec.fixes.as_slice()),
+                    again.then_some(&mut dec.history),
+                    &mut events,
+                );
                 for ev in events.drain(..) {
                     let key = self.key;
                     let e = match ev {

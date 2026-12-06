@@ -88,7 +88,7 @@ impl Viterbi {
     /// apart), so they need no normalisation; the states not reachable yet
     /// start 8192 below state 0 instead of minus infinity.
     pub fn decode(&mut self, soft: &[i8], out: &mut Vec<u8>) {
-        self.run::<false>(soft, out, &mut Vec::new());
+        self.run::<false>(soft, &[], out, &mut Vec::new());
     }
 
     /// Decode like `decode`, and how sure of each byte of the output (8 bits
@@ -96,10 +96,19 @@ impl Viterbi {
     /// and its rival over the steps where a wrong bit would be decided
     /// (0: a toss-up). Bytes to erase for Reed-Solomon decoding.
     pub fn decode_reliable(&mut self, soft: &[i8], out: &mut Vec<u8>, byte_margins: &mut Vec<u16>) {
-        self.run::<true>(soft, out, byte_margins);
+        self.run::<true>(soft, &[], out, byte_margins);
     }
 
-    fn run<const MARGINS: bool>(&mut self, soft: &[i8], out: &mut Vec<u8>, byte_margins: &mut Vec<u16>) {
+    /// Decode like `decode_reliable` with some of the bits known (`known[t]`
+    /// 0 or 1 for output bit `t`, anything else: not known): no path with
+    /// another value of such a bit survives. For a second decoding once an
+    /// outer code has made bits sure (DAB+: the bytes of the codewords
+    /// Reed-Solomon corrected, dabplus.rs).
+    pub fn decode_known(&mut self, soft: &[i8], known: &[u8], out: &mut Vec<u8>, byte_margins: &mut Vec<u16>) {
+        self.run::<true>(soft, known, out, byte_margins);
+    }
+
+    fn run<const MARGINS: bool>(&mut self, soft: &[i8], known: &[u8], out: &mut Vec<u8>, byte_margins: &mut Vec<u16>) {
         let steps = soft.len() / 4;
         out.clear();
         byte_margins.clear();
@@ -146,6 +155,21 @@ impl Viterbi {
                 take[i] = t0 as u8;
                 take[i + 32] = t1 as u8;
             }
+            // A known bit is, six steps on, the oldest bit of the two states a
+            // butterfly comes from: only the one with its value goes on.
+            let forced = if step >= 6 { known.get(step - 6).copied().filter(|&k| k < 2) } else { None };
+            if let Some(k) = forced {
+                for i in 0..32 {
+                    if k == 1 {
+                        m[i] = odd[i].wrapping_sub(b[i]);
+                        m[i + 32] = odd[i].wrapping_add(b[i]);
+                    } else {
+                        m[i] = even[i].wrapping_add(b[i]);
+                        m[i + 32] = even[i].wrapping_sub(b[i]);
+                    }
+                }
+                take = [k; STATES];
+            }
             let mut dec = 0u64;
             for (i, &t) in take.iter().enumerate() {
                 dec |= (t as u64) << i;
@@ -156,6 +180,10 @@ impl Viterbi {
                 for i in 0..32 {
                     g[i] = odd[i].wrapping_sub(b[i]).wrapping_sub(even[i].wrapping_add(b[i])).wrapping_abs();
                     g[i + 32] = odd[i].wrapping_add(b[i]).wrapping_sub(even[i].wrapping_sub(b[i])).wrapping_abs();
+                }
+                // (no call at all where the bit was known)
+                if forced.is_some() {
+                    g = [i16::MAX; STATES];
                 }
                 self.margins.push(g);
             }
@@ -479,6 +507,48 @@ mod tests {
         let mut out = Vec::new();
         v.decode(&soft, &mut out);
         assert_eq!(out, bits);
+    }
+
+    /// Bits known beforehand come out as given, whatever was received, and
+    /// put the bits between them right where the decoder alone goes wrong.
+    #[test]
+    fn known_bits_come_out_as_given_and_help_their_neighbours() {
+        let mut seed = 99u32;
+        let mut rnd = || {
+            seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+            (seed >> 16) as u8
+        };
+        let bits: Vec<u8> = (0..768).map(|_| rnd() & 1).collect();
+        let coded = encode(&bits);
+        let mut v = Viterbi::new();
+        let (mut out, mut margins) = (Vec::new(), Vec::new());
+        // nothing received at all: every bit known gives every bit
+        v.decode_known(&vec![0i8; coded.len()], &bits, &mut out, &mut margins);
+        assert_eq!(out, bits);
+        // received the other way round, strongly: the known bits still win
+        let inverted: Vec<i8> = coded.iter().map(|&b| if b == 0 { -100 } else { 100 }).collect();
+        v.decode_known(&inverted, &bits, &mut out, &mut margins);
+        assert_eq!(out, bits);
+        // noise that leaves the decoder errors; every third byte known
+        let mut soft: Vec<i8> = coded
+            .iter()
+            .map(|&b| if b == 0 { 24i32 } else { -24 })
+            .map(|a| (a + (rnd() as i32 % 96) - 48 + (rnd() as i32 % 96) - 48).clamp(-127, 127) as i8)
+            .collect();
+        for x in soft.iter_mut().skip(900).take(260) {
+            *x = 0;
+        }
+        let mut plain = Vec::new();
+        v.decode(&soft, &mut plain);
+        let known: Vec<u8> = bits.iter().enumerate().map(|(t, &b)| if (t / 8) % 3 == 0 { b } else { 2 }).collect();
+        v.decode_known(&soft, &known, &mut out, &mut margins);
+        let errors = |o: &[u8]| o.iter().zip(&bits).filter(|(a, b)| a != b).count();
+        assert!(errors(&plain) > 0, "the noise leaves no errors to put right");
+        assert!(errors(&out) < errors(&plain), "errors {} with known bits, {} without", errors(&out), errors(&plain));
+        assert!(out.iter().zip(&bits).enumerate().all(|(t, (a, b))| (t / 8) % 3 != 0 || a == b));
+        // (and nothing known decodes as before)
+        v.decode_known(&soft, &[], &mut out, &mut margins);
+        assert_eq!(out, plain);
     }
 
     #[test]

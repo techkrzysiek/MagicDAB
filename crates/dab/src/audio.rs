@@ -60,6 +60,10 @@ pub struct AudioStats {
     /// codewords corrected with competing decodings of the Viterbi decoder.
     pub au_from_erasures: u64,
     pub rs_list_codewords: u64,
+    /// Access units read only after a second Viterbi decoding with the bytes of
+    /// the corrected codewords known (in au_ok), and codewords corrected by it.
+    pub au_from_feedback: u64,
+    pub rs_feedback_codewords: u64,
     pub superframes: u64,
     pub audio_bytes: u64,
     pub pad_bytes: u64,
@@ -491,22 +495,24 @@ impl AudioDecoder {
 
     /// Feed one decoded logical frame of the sub-channel.
     pub fn push(&mut self, frame: &[u8], out: &mut Vec<ServiceEvent>) {
-        self.push_soft(frame, None, None, out);
+        self.push_soft(frame, None, None, None, out);
     }
 
     /// `push` with how sure the Viterbi decoder was of each byte and its
     /// competing decodings (DAB+: what Reed-Solomon cannot correct otherwise
-    /// is tried with erasures and with those).
+    /// is tried with erasures and with those), and with the soft bits of the
+    /// last frames for a second decoding of what is still wrong then.
     pub fn push_soft(
         &mut self,
         frame: &[u8],
         margins: Option<&[u16]>,
         fixes: Option<&[crate::dabplus::ByteFix]>,
+        soft: Option<&mut crate::msc::SoftHistory>,
         out: &mut Vec<ServiceEvent>,
     ) {
         self.stats.frames += 1;
         match &mut self.kind {
-            Kind::DabPlus { .. } => self.push_dabplus(frame, margins, fixes, out),
+            Kind::DabPlus { .. } => self.push_dabplus(frame, margins, fixes, soft, out),
             Kind::Mp2 { .. } => self.push_mp2(frame, out),
         }
     }
@@ -521,11 +527,12 @@ impl AudioDecoder {
         frame: &[u8],
         margins: Option<&[u16]>,
         fixes: Option<&[crate::dabplus::ByteFix]>,
+        soft: Option<&mut crate::msc::SoftHistory>,
         out: &mut Vec<ServiceEvent>,
     ) {
         let mut aus: Vec<(AacFormat, Vec<u8>, bool)> = Vec::new();
         if let Kind::DabPlus { sf, .. } = &mut self.kind {
-            sf.push_soft(frame, margins, fixes, |fmt, au| aus.push((fmt, au.data.to_vec(), au.crc_ok)));
+            sf.push_soft(frame, margins, fixes, soft, |fmt, au| aus.push((fmt, au.data.to_vec(), au.crc_ok)));
             let st = sf.stats;
             self.stats.au_ok = st.au_ok;
             self.stats.au_errors = st.au_errors;
@@ -535,6 +542,8 @@ impl AudioDecoder {
             self.stats.rs_codewords = st.rs_codewords;
             self.stats.au_from_erasures = st.au_from_erasures;
             self.stats.rs_list_codewords = st.rs_list_codewords;
+            self.stats.au_from_feedback = st.au_from_feedback;
+            self.stats.rs_feedback_codewords = st.rs_feedback_codewords;
             self.stats.superframes = st.superframes;
         }
         if self.pad_only {

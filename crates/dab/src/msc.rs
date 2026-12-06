@@ -29,6 +29,74 @@ pub struct SubchannelDecoder {
     /// (`set_alternatives`, with the margins): for DAB+ superframes.
     pub fixes: Vec<crate::dabplus::ByteFix>,
     with_alternatives: bool,
+    /// The soft bits of the last logical frames, if asked for (`set_keep_soft`).
+    pub history: SoftHistory,
+}
+
+/// Logical frames kept: a DAB+ superframe.
+const SOFT_KEPT: usize = 5;
+
+/// The soft bits of the last logical frames of a sub-channel (depunctured),
+/// to decode one again with some of its bytes known: a DAB+ superframe with
+/// codewords Reed-Solomon corrected and others it could not (dabplus.rs).
+pub struct SoftHistory {
+    frames: std::collections::VecDeque<Vec<i8>>,
+    prbs: Vec<u8>,
+    viterbi: Viterbi,
+    bits: Vec<u8>,
+    known: Vec<u8>,
+    on: bool,
+}
+
+impl SoftHistory {
+    /// For logical frames of `info_bits` bits.
+    pub fn new(info_bits: usize) -> Self {
+        SoftHistory {
+            frames: std::collections::VecDeque::new(),
+            prbs: prbs(info_bits),
+            viterbi: Viterbi::new(),
+            bits: Vec::new(),
+            known: Vec::new(),
+            on: false,
+        }
+    }
+
+    /// The next logical frame's soft bits (mother code, with the tail).
+    pub fn push(&mut self, mother: &[i8]) {
+        let mut v = if self.frames.len() >= SOFT_KEPT { self.frames.pop_front().unwrap_or_default() } else { Vec::new() };
+        v.clear();
+        v.extend_from_slice(mother);
+        self.frames.push_back(v);
+    }
+
+    /// Decode the logical frame `slot` of the last five (0: the oldest) again,
+    /// the bytes of `bytes` marked in `known` taken as sure: the frame, and
+    /// how sure the decoder is of each of its bytes now. False without the
+    /// soft bits of five frames of this size.
+    pub fn redecode(&mut self, slot: usize, bytes: &[u8], known: &[bool], out: &mut Vec<u8>, margins: &mut Vec<u16>) -> bool {
+        if self.frames.len() < SOFT_KEPT || slot >= SOFT_KEPT || known.len() != bytes.len() {
+            return false;
+        }
+        let soft = &self.frames[slot];
+        let n = (soft.len() / 4).saturating_sub(6);
+        if n != bytes.len() * 8 || n > self.prbs.len() {
+            return false;
+        }
+        self.known.clear();
+        self.known.resize(n, 2);
+        for (p, &byte) in bytes.iter().enumerate().filter(|(p, _)| known[*p]) {
+            for b in 0..8 {
+                // (as the encoder got them: before the energy dispersal is taken off)
+                self.known[p * 8 + b] = ((byte >> (7 - b)) & 1) ^ self.prbs[p * 8 + b];
+            }
+        }
+        self.viterbi.decode_known(soft, &self.known, &mut self.bits, margins);
+        for (b, p) in self.bits.iter_mut().zip(self.prbs.iter()) {
+            *b ^= p;
+        }
+        pack_bits(&self.bits, out);
+        true
+    }
 }
 
 /// Alternatives taken from one logical frame (the closest calls of the decoder).
@@ -55,7 +123,17 @@ impl SubchannelDecoder {
             with_margins: false,
             fixes: Vec::new(),
             with_alternatives: false,
+            history: SoftHistory::new(info),
         })
+    }
+
+    /// Keep the soft bits of the last logical frames (`history`), for a second
+    /// decoding of DAB+ superframes.
+    pub fn set_keep_soft(&mut self, on: bool) {
+        if !on {
+            self.history.frames.clear();
+        }
+        self.history.on = on;
     }
 
     /// Also give the competing decodings of the closest calls (with the margins).
@@ -94,6 +172,9 @@ impl SubchannelDecoder {
             return None;
         }
         self.pattern.depuncture(&self.deinterleaved, &mut self.mother);
+        if self.history.on {
+            self.history.push(&self.mother);
+        }
         if self.with_margins {
             self.viterbi.decode_reliable(&self.mother, &mut self.bits, &mut self.margins);
             self.fixes.clear();
