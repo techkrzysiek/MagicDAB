@@ -34,7 +34,7 @@ use crate::{DeviceStatus, GainMode, InputDevice, SampleCallback, SAMPLE_RATE};
 use libloading::{Library, Symbol};
 use num_complex::Complex32;
 use std::ffi::{c_char, c_int, c_long, c_longlong, c_void, CStr, CString};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
@@ -225,18 +225,60 @@ fn cstr(s: &str) -> CString {
     CString::new(s.replace('\0', "")).unwrap_or_default()
 }
 
-/// The receivers SoapySDR finds: (arguments that open one, its name). Asked
-/// at most every half minute (the settings ask often; a search may take a
-/// while and an open receiver does not change).
+/// One driver call at a time that may open a receiver: the search (some
+/// drivers open every receiver to list it) and the opening and closing of
+/// the receiver in use.
+static DRIVER: Mutex<()> = Mutex::new(());
+
+fn driver_lock() -> std::sync::MutexGuard<'static, ()> {
+    DRIVER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The last search for receivers, and whether one runs.
+struct Search {
+    at: Option<std::time::Instant>,
+    list: Vec<(String, String)>,
+    running: bool,
+}
+
+static SEARCH: Mutex<Search> = Mutex::new(Search { at: None, list: Vec::new(), running: false });
+/// Searches that found another list than the one before.
+static SEARCH_CHANGES: AtomicU64 = AtomicU64::new(0);
+
+/// The receivers SoapySDR finds: (arguments that open one, its name), as the
+/// last search found them. A search takes seconds on some computers (2.2 s
+/// on one with an Airspy and the sound cards of an audio module), and it ran
+/// where the audio is made: listeners heard a gap whenever an admin opened
+/// the page. So it runs in a thread of its own, at most every half minute;
+/// `list_changes` says when it found something else (the settings are sent
+/// again).
 pub fn list_devices() -> Vec<(String, String)> {
-    static LAST: Mutex<Option<(std::time::Instant, Vec<(String, String)>)>> = Mutex::new(None);
-    let mut last = LAST.lock().unwrap();
-    if let Some((_, list)) = last.as_ref().filter(|(at, _)| at.elapsed().as_secs() < 30) {
-        return list.clone();
+    let mut s = SEARCH.lock().unwrap_or_else(|e| e.into_inner());
+    if !s.running && s.at.is_none_or(|t| t.elapsed().as_secs() >= 30) {
+        s.running = true;
+        let started = std::thread::Builder::new().name("soapy-search".into()).spawn(|| {
+            let list = {
+                let _one = driver_lock();
+                enumerate()
+            };
+            let mut s = SEARCH.lock().unwrap_or_else(|e| e.into_inner());
+            if s.list != list {
+                SEARCH_CHANGES.fetch_add(1, Ordering::Relaxed);
+            }
+            s.list = list;
+            s.at = Some(std::time::Instant::now());
+            s.running = false;
+        });
+        if started.is_err() {
+            s.running = false;
+        }
     }
-    let list = enumerate();
-    *last = Some((std::time::Instant::now(), list.clone()));
-    list
+    s.list.clone()
+}
+
+/// How many searches found another list of receivers than the one before.
+pub fn list_changes() -> u64 {
+    SEARCH_CHANGES.load(Ordering::Relaxed)
 }
 
 /// A SoapySDR driver is native code: one that crashes takes the whole
@@ -968,6 +1010,8 @@ impl SoapySdr {
                 return Err(format!("{n}: start it (Windows Services, SDRplay API Service, startup type Automatic)"));
             }
         }
+        // (not while a search runs: some drivers open every receiver to list it)
+        let _one = driver_lock();
         // (until it streamed for a while, read_thread; an error: start())
         guard::mark(&format!("opening \"{}\"", self.args.trim()));
         let args = cstr(self.args.trim());
@@ -1221,6 +1265,7 @@ impl InputDevice for SoapySdr {
             }
         }
         if let Ok(api) = api() {
+            let _one = driver_lock();
             guard::mark(&format!("closing \"{}\"", self.args.trim()));
             unsafe {
                 (api.deactivate_stream)(sh.dev.0, sh.stream.0, 0, 0);

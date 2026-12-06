@@ -282,6 +282,8 @@ pub struct Radio {
     /// The tuner's samples are not used: the channel comes from a stream and
     /// the tuner (on USB) goes on, not closed and opened again (radio/device.rs).
     samples_off: Arc<AtomicBool>,
+    /// The SoapySDR receivers' list as last sent (its search runs in the background).
+    soapy_list_sent: u64,
     /// Reconnections in a row for want of samples (a reset on USB after the second).
     quiet_reconnects: u32,
     last_service_check: Instant,
@@ -625,6 +627,7 @@ impl Radio {
             device_running: false,
             samples_at: Arc::new(AtomicU64::new(0)),
             samples_off: Arc::new(AtomicBool::new(false)),
+            soapy_list_sent: 0,
             quiet_reconnects: 0,
             last_service_check: Instant::now(),
             rx,
@@ -1300,6 +1303,12 @@ impl Radio {
 
     fn tick(&mut self) {
         self.check_overload();
+        // (a search for SoapySDR receivers finished with another list)
+        let found = magicdab_sdr::soapy_list_changes();
+        if found != self.soapy_list_sent {
+            self.soapy_list_sent = found;
+            self.hub.broadcast(text(&self.settings_json()), |c| c.admin);
+        }
         self.speaker_tick();
         self.streams_tick();
         if self.scan.is_some() {

@@ -311,6 +311,11 @@ pub fn list_soapy() -> Vec<(String, String)> {
     soapysdr::list_devices()
 }
 
+/// Changes of `list_soapy` since the start (its search runs in the background).
+pub fn soapy_list_changes() -> u64 {
+    soapysdr::list_changes()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
