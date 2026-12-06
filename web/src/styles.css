@@ -521,6 +521,15 @@ a {
 .sigbars span:nth-child(3) { height: 75%; }
 .sigbars span:nth-child(4) { height: 100%; }
 
+/* an ETI/EDI stream: no signal bars, a network mark in their place */
+.sig-virtual {
+  flex: none;
+  color: var(--sig-good);
+  /* (on the line of the text beside it) */
+  position: relative;
+  top: -2px;
+}
+
 .icon-btn {
   display: inline-flex;
   align-items: center;

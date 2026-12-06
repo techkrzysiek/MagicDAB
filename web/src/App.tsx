@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   Headphones, Layers, CalendarClock, GalleryVerticalEnd, MapPinned, ScanSearch, AudioWaveform, SlidersHorizontal,
   Ellipsis, Volume2, VolumeX, ScrollText, Info as InfoIcon, LogIn, LogOut, Play, Square, Users, Radio, FileCode2, X, RadioReceiver, Link2,
-  MessagesSquare, LockKeyhole, Activity, Keyboard, Gauge, History, Power, Antenna, AudioLines, Lock, LockOpen,
+  MessagesSquare, LockKeyhole, Activity, Keyboard, Gauge, History, Power, Antenna, AudioLines, Lock, LockOpen, Network,
 } from 'lucide-react'
 import { useStore, type View } from './store'
 import { androidApp, desktop, desktopToken, installApk } from './desktop'
@@ -305,6 +305,15 @@ function signalText(signal: Signal | null | undefined, t: (k: string) => string)
   return signal?.synced ? `${signal.snr.toFixed(1)} dB` : signal?.signal ? t('searching') : t('no_signal')
 }
 
+/** The bars, or where there is no signal to show: a network mark for an
+ *  ETI/EDI stream (decoded already, no radio here), nothing for a DX
+ *  recording without the signal of then (the playback mark says what it is). */
+function SignalMark({ signal, level }: { signal: Signal | null | undefined; level: number }) {
+  if (signal?.input === 'eti') return <Network size={15} className="sig-virtual" aria-hidden="true" />
+  if (signal?.input === 'file' && !signal.recorded) return null
+  return <SignalBars level={level} synced={!!signal?.synced} />
+}
+
 /** The bars: an ETI/EDI stream is perfect, a DX recording without its
  *  signal too; a recording with it shows the signal of then. */
 function barsOf(signal: Signal | null | undefined, protection: string | null | undefined) {
@@ -333,7 +342,7 @@ function MiniPlayer() {
           <span className="mp-name">{svc ? svc.label : t('no_service')}</span>
           <span className="mp-sub">
             {playback && <History size={13} className="pb-mark" />}
-            <SignalBars level={lvl} synced={!!signal?.synced} />
+            <SignalMark signal={signal} level={lvl} />
             {signalText(signal, t)}
             {dls ? <span className="mp-dls">{dls}</span> : null}
           </span>
@@ -535,7 +544,7 @@ function StatusBar() {
   return (
     <footer className={'statusbar' + (playback ? ' playback' : '')}>
       {playback && <History size={15} className="pb-mark" aria-label={t('playback_title')} />}
-      <SignalBars level={lvl} synced={!!signal?.synced} />
+      <SignalMark signal={signal} level={lvl} />
       <span title={signal?.input === 'dongle' ? `${t('snr')}, DTR-100` : playback ? t('playback_signal_help') : t('snr')}>
         <span className="sr-only">{t('signal_sr')} </span>
         {signalText(signal, t)}
