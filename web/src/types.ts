@@ -92,6 +92,8 @@ export interface DeviceStatus {
   stalls?: number
   lastStallMs?: number | null
   streamRate?: number | null
+  /** the receiver's own sample rate when it is not 2.048 MS/s (converted to it; SoapySDR, an Airspy) */
+  deviceRate?: number
   /** the device works but will hear nothing (magicdab-sdr DeviceStatus::warning) */
   warning?: 'v4_library' | null
   /** maker and model without the serial number (absent: `name` says it) */

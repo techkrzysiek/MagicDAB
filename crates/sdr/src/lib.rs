@@ -14,6 +14,7 @@ pub mod dtr100;
 pub mod hackrf;
 pub mod r82xx;
 pub mod rawfile;
+pub mod resample;
 pub mod rtlsdr;
 pub mod rtltcp;
 pub mod soapysdr;
@@ -68,8 +69,13 @@ pub struct DeviceStatus {
     /// length of the last one.
     pub stalls: u32,
     pub last_stall_ms: Option<u32>,
-    /// Network inputs: sample rate actually received over the last seconds (kS/s).
+    /// Network inputs and SoapySDR: sample rate actually received over the
+    /// last seconds (kS/s; SoapySDR: at the receiver's own rate).
     pub stream_rate: Option<f32>,
+    /// The receiver's own sample rate when it is not 2.048 MS/s (its samples
+    /// converted to 2.048 MS/s: SoapySDR, an Airspy).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_rate: Option<u32>,
     /// The device works but will hear nothing, as a kind for the interface
     /// ("v4_library": an RTL-SDR Blog V4 with a librtlsdr that does not know it).
     pub warning: Option<String>,

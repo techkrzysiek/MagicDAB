@@ -1,27 +1,40 @@
 //! SoapySDR input (libSoapySDR 0.8 loaded at runtime, like librtlsdr): any
-//! receiver with a SoapySDR module that can do 2.048 MS/s, among them the
-//! SDRplay RSPs (SoapySDRPlay3 with the SDRplay API, which MagicDAB neither
-//! links nor ships).
+//! receiver with a SoapySDR module that is wide enough for DAB, among them
+//! the SDRplay RSPs (with the SDRplay API, which MagicDAB neither links nor
+//! ships) and the Airspy R2 and Mini.
+//!
+//! Sample rate: 2.048 MS/s when the driver lists it, else the lowest rate it
+//! lists above that, converted to 2.048 MS/s here (resample.rs): an Airspy
+//! runs at 2.5 or 3 MS/s. The rates listed are what counts: a driver may
+//! take any rate asked for and say it runs at it while the receiver runs at
+//! another.
 //!
 //! Gains: a table from the driver. SDRplay has no gains but gain reductions
 //! (RFGR: the LNA state, IFGR: 20-59 dB), lower = more gain, so its table is
-//! a path through both, from the lowest gain to the highest in 2 dB steps;
+//! a path through both, from the lowest gain to the highest in 2 dB steps.
+//! An Airspy gets its own linearity presets (LNA, mixer and VGA together);
 //! other drivers get their overall gain range in 2 dB steps. The software
 //! AGC and the server's per-channel gain optimiser walk the table as with an
 //! RTL-SDR.
 //!
-//! SDRplay also needs: the DAB notch off (SoapySDRPlay3 turns it on, and it
+//! SDRplay also needs: the DAB notch off (its driver turns it on, and it
 //! takes most of Band III away), the FM notch on, and a lower setpoint of its
 //! own IF AGC (the peaks of DAB's OFDM made the default one pump).
+//!
+//! A receiver that stops streaming gets its stream started again in place
+//! (an Airspy stops after a single USB transfer that failed, and its driver
+//! reads 0 samples from then on); only when that does not bring samples is it
+//! given up and opened anew.
 //!
 //! A driver is native code that can take the whole program down (`guard`).
 
 use crate::agc::{default_gain_index, next_index, room_db, Level, SoftAgc};
+use crate::resample::{self, Resampler};
 use crate::{DeviceStatus, GainMode, InputDevice, SampleCallback, SAMPLE_RATE};
 use libloading::{Library, Symbol};
 use num_complex::Complex32;
 use std::ffi::{c_char, c_int, c_long, c_longlong, c_void, CStr, CString};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
@@ -60,6 +73,8 @@ struct Api {
     hardware_key: unsafe extern "C" fn(Dev) -> *mut c_char,
     set_sample_rate: unsafe extern "C" fn(Dev, c_int, usize, f64) -> c_int,
     get_sample_rate: unsafe extern "C" fn(Dev, c_int, usize) -> f64,
+    get_sample_rate_range: Option<unsafe extern "C" fn(Dev, c_int, usize, *mut usize) -> *mut Range>,
+    list_sample_rates: Option<unsafe extern "C" fn(Dev, c_int, usize, *mut usize) -> *mut f64>,
     set_bandwidth: unsafe extern "C" fn(Dev, c_int, usize, f64) -> c_int,
     set_frequency: unsafe extern "C" fn(Dev, c_int, usize, f64, *const Kwargs) -> c_int,
     set_frequency_correction: Option<unsafe extern "C" fn(Dev, c_int, usize, f64) -> c_int>,
@@ -130,6 +145,8 @@ fn load_api() -> Result<Api, String> {
                 hardware_key: sym!(b"SoapySDRDevice_getHardwareKey\0"),
                 set_sample_rate: sym!(b"SoapySDRDevice_setSampleRate\0"),
                 get_sample_rate: sym!(b"SoapySDRDevice_getSampleRate\0"),
+                get_sample_rate_range: opt!(b"SoapySDRDevice_getSampleRateRange\0"),
+                list_sample_rates: opt!(b"SoapySDRDevice_listSampleRates\0"),
                 set_bandwidth: sym!(b"SoapySDRDevice_setBandwidth\0"),
                 set_frequency: sym!(b"SoapySDRDevice_setFrequency\0"),
                 set_frequency_correction: opt!(b"SoapySDRDevice_setFrequencyCorrection\0"),
@@ -434,6 +451,11 @@ fn enumerate_with(api: &Api) -> Vec<(String, String)> {
             pairs.push((key, val));
         }
         let get = |k: &str| pairs.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
+        // (sound cards, through the audio module some SoapySDR packages
+        // bring: 192 kS/s at most, nothing to receive DAB with)
+        if get("driver").as_deref() == Some("audio") {
+            continue;
+        }
         // driver and serial open this one again (labels may have spaces and commas)
         let mut args = get("driver").map(|d| format!("driver={d}")).unwrap_or_default();
         if let Some(s) = get("serial") {
@@ -451,7 +473,12 @@ fn enumerate_with(api: &Api) -> Vec<(String, String)> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Gain {
     Overall(f64),
-    Reduction { rfgr: u32, ifgr: u32 },
+    Reduction {
+        rfgr: u32,
+        ifgr: u32,
+    },
+    /// LNA, mixer and VGA indices (Airspy).
+    Stages([u8; 3]),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -504,6 +531,109 @@ fn overall_table(r: Range) -> Vec<Step> {
     out
 }
 
+/// Airspy's linearity presets, highest gain first as the vendor lists them
+/// (LNA, mixer and VGA indices, 0-15 each).
+const AIRSPY_LNA: [u8; 22] = [14, 14, 14, 13, 12, 10, 9, 9, 8, 9, 8, 6, 5, 3, 1, 0, 0, 0, 0, 0, 0, 0];
+const AIRSPY_MIXER: [u8; 22] = [12, 12, 11, 9, 8, 7, 6, 6, 5, 0, 0, 1, 0, 0, 2, 2, 1, 1, 1, 1, 0, 0];
+const AIRSPY_VGA: [u8; 22] = [13, 12, 11, 11, 11, 11, 11, 10, 10, 10, 10, 10, 10, 10, 10, 10, 9, 8, 7, 6, 5, 4];
+
+/// Airspy: its linearity presets from the lowest gain to the highest. They
+/// keep the LNA low as long as the VGA can give the gain, which is what DAB
+/// next to strong multiplexes needs (the driver's overall gain fills the LNA
+/// first). Its tuner is the R820T of many RTL-SDRs: the gains are given as
+/// they would be there, so the same signal shows about the same gain and RF
+/// level on both.
+fn airspy_table() -> Vec<Step> {
+    (0..AIRSPY_LNA.len())
+        .rev()
+        .map(|k| {
+            let (lna, mix, vga) = (AIRSPY_LNA[k], AIRSPY_MIXER[k], AIRSPY_VGA[k]);
+            let tenths = crate::r82xx::stages_gain(lna as usize, mix as usize, vga as usize);
+            Step { gain: Gain::Stages([lna, mix, vga]), db: tenths as f32 / 10.0 }
+        })
+        .collect()
+}
+
+/// How the receiver gives DAB its 2.048 MS/s.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Rate {
+    /// It runs at 2.048 MS/s.
+    Native,
+    /// It runs at this rate, converted here.
+    Converted(u32),
+}
+
+fn in_range(r: &Range, x: f64) -> bool {
+    if x < r.minimum - 1.0 || x > r.maximum + 1.0 {
+        return false;
+    }
+    if r.step <= 0.0 || r.maximum - r.minimum < 1.0 {
+        return true;
+    }
+    let k = ((x - r.minimum) / r.step).round();
+    (r.minimum + k * r.step - x).abs() <= 1.0
+}
+
+/// The rate to run at, of the rates the driver lists (ranges; a single rate
+/// is a range of one). A driver that lists none is asked for 2.048 MS/s.
+fn choose_rate(name: &str, rates: &[Range]) -> Result<Rate, String> {
+    let want = SAMPLE_RATE as f64;
+    if rates.is_empty() || rates.iter().any(|r| in_range(r, want)) {
+        return Ok(Rate::Native);
+    }
+    // the lowest rate of each range above 2.048 MS/s
+    let mut above: Vec<u32> = rates
+        .iter()
+        .filter(|r| r.maximum >= want)
+        .map(|r| {
+            if r.minimum >= want {
+                r.minimum
+            } else if r.step > 0.0 {
+                r.minimum + ((want - r.minimum) / r.step).ceil() * r.step
+            } else {
+                want
+            }
+        })
+        .map(|x| x.round() as u32)
+        .collect();
+    above.sort_unstable();
+    if let Some(&rate) = above.iter().find(|&&r| resample::can_convert(r, SAMPLE_RATE)) {
+        return Ok(Rate::Converted(rate));
+    }
+    let top = rates.iter().map(|r| r.maximum).fold(0.0, f64::max);
+    if top < want {
+        Err(format!("{name}: at most {:.3} MS/s, too narrow for DAB (2.048 MS/s)", top / 1e6))
+    } else {
+        let list: Vec<String> = above.iter().map(|r| format!("{:.3}", *r as f64 / 1e6)).collect();
+        Err(format!("{name}: no 2.048 MS/s, and its rates ({} MS/s) do not convert to it", list.join(", ")))
+    }
+}
+
+/// The rates the receiver lists (empty: none listed).
+fn sample_rates(api: &Api, dev: Dev) -> Vec<Range> {
+    if let Some(f) = api.get_sample_rate_range {
+        let mut n = 0usize;
+        let p = unsafe { f(dev, SOAPY_SDR_RX, 0, &mut n) };
+        if !p.is_null() {
+            let list = unsafe { std::slice::from_raw_parts(p, n) }.to_vec();
+            unsafe { (api.free)(p as *mut c_void) };
+            if !list.is_empty() {
+                return list;
+            }
+        }
+    }
+    if let Some(f) = api.list_sample_rates {
+        let mut n = 0usize;
+        let p = unsafe { f(dev, SOAPY_SDR_RX, 0, &mut n) };
+        if !p.is_null() {
+            let list = unsafe { std::slice::from_raw_parts(p, n) }.iter().map(|&r| Range { minimum: r, maximum: r, step: 0.0 }).collect();
+            unsafe { (api.free)(p as *mut c_void) };
+            return list;
+        }
+    }
+    Vec::new()
+}
+
 struct DevPtr(Dev);
 unsafe impl Send for DevPtr {}
 unsafe impl Sync for DevPtr {}
@@ -530,6 +660,10 @@ struct Shared {
     level: Level,
     /// The RFGR set now (SDRplay: only set when it changes, it is slow).
     rfgr: Mutex<Option<u32>>,
+    /// The stages set now (Airspy: only those that change, each one is a USB request).
+    stages: Mutex<Option<[u8; 3]>>,
+    /// The rate the receiver really gave over the last seconds (S/s, 0: not measured yet).
+    measured_rate: AtomicU32,
 }
 
 impl Shared {
@@ -548,6 +682,17 @@ impl Shared {
                     }
                     rf_ok && (api.set_gain_element)(dev, SOAPY_SDR_RX, 0, c"IFGR".as_ptr(), ifgr as f64) == 0
                 }
+                Gain::Stages(want) => {
+                    let mut current = self.stages.lock().unwrap();
+                    let names = [c"LNA", c"MIX", c"VGA"];
+                    // (in the vendor's order: the VGA first, the LNA last)
+                    let ok = [2, 1, 0].into_iter().all(|k| {
+                        current.is_some_and(|c| c[k] == want[k])
+                            || (api.set_gain_element)(dev, SOAPY_SDR_RX, 0, names[k].as_ptr(), want[k] as f64) == 0
+                    });
+                    *current = ok.then_some(want);
+                    ok
+                }
             }
         };
         if ok {
@@ -558,26 +703,61 @@ impl Shared {
     }
 }
 
-fn read_thread(sh: Arc<Shared>) {
+/// Reads of no samples in a row before the stream is started again, and
+/// restarts in a row (no samples between them) before the receiver is given up.
+const QUIET_READS: u32 = 10;
+const MAX_RESTARTS: u32 = 3;
+/// The samples are counted this long against the receiver's rate: what is
+/// lost on the way (the driver's buffer overflowing, USB) comes into the log.
+const COUNT_SECS: f64 = 10.0;
+
+/// Samples from the receiver (at `rate`) to the callback (`resampler`: a
+/// receiver at another rate than 2.048 MS/s; the AGC sees what it gives).
+fn read_thread(sh: Arc<Shared>, rate: u32, mut resampler: Option<Resampler>) {
     let Ok(api) = api() else { return };
     let mut buf = vec![Complex32::new(0.0, 0.0); 32768];
     let mut failures = 0u32;
     let mut overflows = 0u64;
+    let (mut quiet, mut restarts, mut restarted) = (0u32, 0u32, 0u64);
     // (the receiver streams for a while: its driver survived the opening)
     let mut opening = Some(std::time::Instant::now());
+    // samples and overflows counted since `window` (the first one, of the
+    // start, only measures)
+    let (mut window, mut got, mut overflowed, mut counted) = (std::time::Instant::now(), 0u64, 0u64, false);
     while !sh.stop.load(Ordering::Relaxed) {
         if opening.is_some_and(|t| t.elapsed().as_secs() >= 5) {
             opening = None;
             guard::unmark();
+        }
+        let secs = window.elapsed().as_secs_f64();
+        if secs >= COUNT_SECS {
+            let missing = 100.0 * (1.0 - got as f64 / (rate as f64 * secs));
+            if counted && (overflowed > 0 || missing > 0.5) {
+                log::info!(
+                    "SoapySDR: {:.1} % of the samples missing in the last {secs:.0} s ({overflowed} overflows of the driver's buffer)",
+                    missing.max(0.0)
+                );
+            }
+            sh.measured_rate.store((got as f64 / secs) as u32, Ordering::Relaxed);
+            (window, got, overflowed, counted) = (std::time::Instant::now(), 0, 0, true);
         }
         let mut flags: c_int = 0;
         let mut time: c_longlong = 0;
         let ptrs = [buf.as_mut_ptr() as *mut c_void];
         let n = unsafe { (api.read_stream)(sh.dev.0, sh.stream.0, ptrs.as_ptr(), buf.len(), &mut flags, &mut time, 200_000) };
         if n > 0 {
-            failures = 0;
+            (failures, quiet, restarts) = (0, 0, 0);
+            got += n as u64;
             let samples = &buf[..n as usize];
-            (sh.callback)(samples);
+            match resampler.as_mut() {
+                Some(r) => {
+                    let out = r.process(samples);
+                    if !out.is_empty() {
+                        (sh.callback)(out);
+                    }
+                }
+                None => (sh.callback)(samples),
+            }
             agc_step(&sh, samples);
             continue;
         }
@@ -585,9 +765,36 @@ fn read_thread(sh: Arc<Shared>) {
             SOAPY_SDR_TIMEOUT => continue,
             SOAPY_SDR_OVERFLOW => {
                 overflows += 1;
+                overflowed += 1;
                 if overflows.is_power_of_two() {
                     log::debug!("SoapySDR: {overflows} overflows (samples lost)");
                 }
+            }
+            // no samples and no error: a receiver that stopped streaming
+            0 => {
+                quiet += 1;
+                if quiet >= QUIET_READS {
+                    quiet = 0;
+                    if restarts >= MAX_RESTARTS {
+                        log::warn!("SoapySDR: no samples after {restarts} restarts of the stream, receiver unplugged?");
+                        break;
+                    }
+                    restarts += 1;
+                    restarted += 1;
+                    log::info!("SoapySDR: the receiver stopped streaming, stream started again ({restarted} since opening)");
+                    let started = {
+                        let _g = sh.ctrl.lock().unwrap();
+                        unsafe {
+                            (api.deactivate_stream)(sh.dev.0, sh.stream.0, 0, 0);
+                            (api.activate_stream)(sh.dev.0, sh.stream.0, 0, 0, 0) == 0
+                        }
+                    };
+                    if !started {
+                        log::warn!("{}", last_error(api, "SoapySDR: cannot start the stream again"));
+                        break;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
             }
             _ => {
                 failures += 1;
@@ -649,6 +856,10 @@ pub struct SoapySdr {
     name: String,
     /// SDRplay: gain reductions and settings of its own.
     sdrplay: bool,
+    /// Airspy: its own gain presets.
+    airspy: bool,
+    /// Its own sample rate, converted to 2.048 MS/s here (None: it runs at that).
+    device_rate: Option<u32>,
     /// The antenna input asked for (empty: the driver's choice), the ones
     /// the open receiver has and the one it uses.
     antenna: String,
@@ -679,6 +890,8 @@ impl SoapySdr {
             error: None,
             name: String::new(),
             sdrplay: false,
+            airspy: false,
+            device_rate: None,
             antenna: antenna.trim().to_string(),
             antennas: Vec::new(),
             antenna_now: None,
@@ -718,14 +931,18 @@ impl SoapySdr {
         Self::write(api, dev, "biasT_ctrl", if self.bias_tee { "true" } else { "false" });
     }
 
-    fn gain_table(&mut self, api: &Api, dev: Dev) -> Vec<Step> {
+    fn gain_table(&mut self, api: &Api, dev: Dev, driver: &str) -> Vec<Step> {
         let mut n = 0usize;
         let gains = take_strings(api, unsafe { (api.list_gains)(dev, SOAPY_SDR_RX, 0, &mut n) }, n);
-        self.sdrplay = gains.iter().any(|g| g == "RFGR") && gains.iter().any(|g| g == "IFGR");
+        let has = |name: &str| gains.iter().any(|g| g == name);
+        self.sdrplay = has("RFGR") && has("IFGR");
+        self.airspy = !self.sdrplay && driver.eq_ignore_ascii_case("airspy") && has("LNA") && has("MIX") && has("VGA");
         let table = if self.sdrplay {
             let rf = unsafe { (api.get_gain_element_range)(dev, SOAPY_SDR_RX, 0, c"RFGR".as_ptr()) };
             let ifr = unsafe { (api.get_gain_element_range)(dev, SOAPY_SDR_RX, 0, c"IFGR".as_ptr()) };
             reduction_table(rf, ifr)
+        } else if self.airspy {
+            airspy_table()
         } else {
             overall_table(unsafe { (api.get_gain_range)(dev, SOAPY_SDR_RX, 0) })
         };
@@ -761,24 +978,37 @@ impl SoapySdr {
         // (closed by stop() from here on, also when something below fails)
         let driver = take_string(api, unsafe { (api.driver_key)(dev) });
         let hardware = take_string(api, unsafe { (api.hardware_key)(dev) });
-        self.name = format!("{driver} {hardware}").trim().to_string();
+        // ("Airspy Airspy": the name once)
+        self.name = if hardware.eq_ignore_ascii_case(&driver) { driver.clone() } else { format!("{driver} {hardware}") }.trim().to_string();
         // (first: an RSPduo opens its other tuner for "Tuner 2")
         let mut n = 0usize;
         self.antennas = take_strings(api, unsafe { (api.list_antennas)(dev, SOAPY_SDR_RX, 0, &mut n) }, n);
         self.select_antenna(api, dev);
-        let table = self.gain_table(api, dev);
+        let table = self.gain_table(api, dev, &driver);
         let fail = |what: &str| {
             let e = last_error(api, what);
             unsafe { (api.unmake)(dev) };
             Err(e)
         };
-        unsafe {
-            if (api.set_sample_rate)(dev, SOAPY_SDR_RX, 0, SAMPLE_RATE as f64) != 0 {
-                return fail("SoapySDR: cannot set 2.048 MS/s");
+        let rate = match choose_rate(&self.name, &sample_rates(api, dev)) {
+            Ok(r) => r,
+            Err(e) => {
+                unsafe { (api.unmake)(dev) };
+                return Err(e);
             }
-            let rate = (api.get_sample_rate)(dev, SOAPY_SDR_RX, 0);
-            if (rate - SAMPLE_RATE as f64).abs() > 100.0 {
-                let e = format!("{}: no 2.048 MS/s (it gives {:.3} MS/s), DAB needs exactly that", self.name, rate / 1e6);
+        };
+        let hz = match rate {
+            Rate::Native => SAMPLE_RATE,
+            Rate::Converted(r) => r,
+        };
+        self.device_rate = (hz != SAMPLE_RATE).then_some(hz);
+        unsafe {
+            if (api.set_sample_rate)(dev, SOAPY_SDR_RX, 0, hz as f64) != 0 {
+                return fail(&format!("SoapySDR: cannot set {:.3} MS/s", hz as f64 / 1e6));
+            }
+            let got = (api.get_sample_rate)(dev, SOAPY_SDR_RX, 0);
+            if (got - hz as f64).abs() > 100.0 {
+                let e = format!("{}: asked for {:.3} MS/s, it gives {:.3} MS/s", self.name, hz as f64 / 1e6, got / 1e6);
                 (api.unmake)(dev);
                 return Err(e);
             }
@@ -794,6 +1024,10 @@ impl SoapySdr {
             }
             if self.sdrplay {
                 self.sdrplay_settings(api, dev);
+            } else if self.bias_tee {
+                // (the key of the Airspy and RTL-SDR drivers; off is left to
+                // the driver, or to "biastee=true" in the receiver's arguments)
+                Self::write(api, dev, "biastee", "true");
             }
             if (api.set_frequency)(dev, SOAPY_SDR_RX, 0, frequency as f64, std::ptr::null()) != 0 {
                 return fail("SoapySDR: cannot tune");
@@ -838,13 +1072,35 @@ impl SoapySdr {
             running: AtomicBool::new(true),
             level: Level::default(),
             rfgr: Mutex::new(None),
+            stages: Mutex::new(None),
+            measured_rate: AtomicU32::new(0),
         });
         self.shared = Some(shared.clone());
         self.frequency = frequency;
         self.apply_gain();
+        let resampler = match rate {
+            Rate::Native => None,
+            Rate::Converted(r) => {
+                let rs =
+                    Resampler::new(r, SAMPLE_RATE).ok_or_else(|| format!("{}: {:.3} MS/s does not convert", self.name, r as f64 / 1e6))?;
+                let (up, down) = rs.ratio();
+                log::info!(
+                    "SoapySDR: {} has no 2.048 MS/s, it runs at {:.3} MS/s, converted here ({up}/{down}, {} taps)",
+                    self.name,
+                    r as f64 / 1e6,
+                    rs.taps()
+                );
+                Some(rs)
+            }
+        };
         let sh = shared.clone();
         self.gain_thread = std::thread::Builder::new().name("soapy-gain".into()).spawn(move || gain_thread(sh)).ok();
-        self.thread = Some(std::thread::Builder::new().name("soapy".into()).spawn(move || read_thread(shared)).map_err(|e| e.to_string())?);
+        self.thread = Some(
+            std::thread::Builder::new()
+                .name("soapy".into())
+                .spawn(move || read_thread(shared, hz, resampler))
+                .map_err(|e| e.to_string())?,
+        );
         log::info!("SoapySDR: {} receiving at {} kHz", self.name, frequency / 1000);
         Ok(())
     }
@@ -861,6 +1117,8 @@ impl SoapySdr {
                     Self::write(api, dev, "agc_setpoint", "-34");
                 }
                 unsafe { (api.set_gain_mode)(dev, SOAPY_SDR_RX, 0, true) };
+                // (the receiver moves its stages itself: all set again after)
+                *sh.stages.lock().unwrap() = None;
             }
             GainMode::Software => {
                 {
@@ -907,6 +1165,8 @@ impl InputDevice for SoapySdr {
             error: self.error.clone(),
             antennas: if self.shared.is_some() && self.antennas.len() > 1 { self.antennas.clone() } else { Vec::new() },
             antenna: self.antenna_now.clone().filter(|_| self.shared.is_some() && self.antennas.len() > 1),
+            device_rate: self.device_rate.filter(|_| self.shared.is_some()),
+            stream_rate: self.shared.as_ref().map(|sh| sh.measured_rate.load(Ordering::Relaxed) as f32 / 1000.0).filter(|&r| r > 0.0),
             ..Default::default()
         }
     }
@@ -1087,5 +1347,49 @@ mod tests {
         assert_eq!(t.last().unwrap().db, 49.6);
         assert!(t.windows(2).all(|w| w[1].db > w[0].db));
         assert_eq!(overall_table(Range { minimum: 10.0, maximum: 10.0, step: 1.0 }).len(), 1);
+    }
+
+    fn rates(list: &[f64]) -> Vec<Range> {
+        list.iter().map(|&r| Range { minimum: r, maximum: r, step: 0.0 }).collect()
+    }
+
+    #[test]
+    fn an_airspy_runs_at_its_lowest_rate_converted_here() {
+        // Mini (as its firmware lists them) and R2
+        assert_eq!(choose_rate("Airspy", &rates(&[6e6, 3e6])), Ok(Rate::Converted(3_000_000)));
+        assert_eq!(choose_rate("Airspy", &rates(&[10e6, 2.5e6])), Ok(Rate::Converted(2_500_000)));
+        assert_eq!(choose_rate("Airspy", &rates(&[10e6, 6e6, 3e6])), Ok(Rate::Converted(3_000_000)));
+    }
+
+    #[test]
+    fn a_receiver_with_2048_ks_runs_at_it() {
+        assert_eq!(choose_rate("x", &rates(&[1e6, 2.048e6, 8e6])), Ok(Rate::Native));
+        // a range without steps, one with steps 2.048 MS/s is on, a driver that lists nothing
+        assert_eq!(choose_rate("x", &[Range { minimum: 250e3, maximum: 3.2e6, step: 0.0 }]), Ok(Rate::Native));
+        assert_eq!(choose_rate("x", &[Range { minimum: 1e6, maximum: 10e6, step: 8e3 }]), Ok(Rate::Native));
+        assert_eq!(choose_rate("x", &[]), Ok(Rate::Native));
+        // steps that miss it: the next one up
+        assert_eq!(choose_rate("x", &[Range { minimum: 1e6, maximum: 10e6, step: 100e3 }]), Ok(Rate::Converted(2_100_000)));
+    }
+
+    #[test]
+    fn a_receiver_too_narrow_for_dab_is_refused_with_its_widest_rate() {
+        let e = choose_rate("AirspyHF", &rates(&[912e3, 768e3, 456e3])).unwrap_err();
+        assert!(e.contains("at most 0.912 MS/s"), "{e}");
+        let e = choose_rate("x", &rates(&[2_049_001.0])).unwrap_err();
+        assert!(e.contains("2.049 MS/s"), "{e}");
+    }
+
+    #[test]
+    fn the_airspy_table_climbs_its_presets() {
+        let t = airspy_table();
+        assert_eq!(t.len(), 22);
+        assert_eq!(t.first().unwrap().gain, Gain::Stages([0, 0, 4]));
+        assert_eq!(t.last().unwrap().gain, Gain::Stages([14, 12, 13]));
+        assert!(t.windows(2).all(|w| w[1].db > w[0].db), "gains rise");
+        // (the R820T scale of an RTL-SDR: about -9 to 65 dB, the default about 40 dB)
+        assert!((-10.0..-8.0).contains(&t[0].db) && (64.0..66.0).contains(&t[21].db), "{} {}", t[0].db, t[21].db);
+        let tenths: Vec<i32> = t.iter().map(|s| (s.db * 10.0).round() as i32).collect();
+        assert!((35.0..45.0).contains(&t[default_gain_index(&tenths)].db));
     }
 }

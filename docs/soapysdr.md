@@ -1,8 +1,8 @@
 # SoapySDR receivers (SDRplay RSP and others)
 
 MagicDAB can take its samples from any receiver that has a
-[SoapySDR](https://github.com/pothosware/SoapySDR) 0.8 module and can run at
-2.048 MS/s, the sample rate of DAB. It loads `libSoapySDR` when the receiver
+[SoapySDR](https://github.com/pothosware/SoapySDR) 0.8 module and is wide
+enough for DAB (1.536 MHz). It loads `libSoapySDR` when the receiver
 is chosen, so neither SoapySDR nor a module is part of the MagicDAB packages:
 install them on the computer, then choose **Settings → Receiver → Input:
 SoapySDR** (or start with `--soapy driver=sdrplay`).
@@ -10,6 +10,20 @@ SoapySDR** (or start with `--soapy driver=sdrplay`).
 The receiver field takes SoapySDR's device arguments, for example
 `driver=sdrplay` or `driver=sdrplay,serial=…`; empty takes the first receiver
 found. The **Found…** list shows what SoapySDR sees.
+
+## Sample rate
+
+DAB runs at 2.048 MS/s. A receiver whose driver lists that rate runs at it.
+One that does not (an Airspy Mini: 3 and 6 MS/s, an Airspy R2: 2.5 and
+10 MS/s) runs at the lowest rate it lists above 2.048 MS/s, and MagicDAB
+converts the samples to 2.048 MS/s at the exact ratio of the two rates
+(3 MS/s: 256/375), with a filter that keeps the DAB block flat and takes
+80 dB off whatever would fold into it. The log says when it does:
+
+    SoapySDR: Airspy has no 2.048 MS/s, it runs at 3.000 MS/s, converted here (256/375, 32 taps)
+
+A receiver that cannot reach 2.048 MS/s at all (an Airspy HF+) is refused
+with its widest rate in the message.
 
 ## Gain
 
@@ -27,6 +41,19 @@ lowest gain to the highest, and for an SDRplay it also:
 - lowers the setpoint of the receiver's own AGC (hardware AGC), which pumped
   on the peaks of DAB;
 - sets the bias-T as in the settings.
+
+An Airspy gets its own linearity presets: 22 steps of LNA, mixer and VGA
+together, which keep the LNA low as long as the VGA can give the gain (the
+driver's overall gain would fill the LNA first and overload it next to
+strong multiplexes). Its tuner is the R820T of many RTL-SDRs, so the gains
+are shown as they would be there, about -9 to 65 dB; the same signal shows
+about the same gain and RF level on both. Hardware AGC turns the LNA and
+mixer AGC of the Airspy on. The bias-T setting switches its 4.5 V output.
+
+When a receiver stops streaming (an Airspy does after a single USB transfer
+that failed), MagicDAB starts its stream again in place, which takes a
+fraction of a second; only when that brings no samples three times in a row
+is the receiver opened anew.
 
 ## Antenna
 
@@ -90,8 +117,9 @@ is, and once the service runs again MagicDAB opens the receiver by itself.
 
 ## Limits
 
-- 2.048 MS/s is needed exactly: a receiver that cannot do it (e.g. an Airspy
-  R2, 2.5 or 10 MS/s) is refused with a message.
+- A receiver narrower than 2.048 MS/s is refused with a message. Rates
+  above it are converted; the conversion takes a few percent of one CPU core
+  at 3 MS/s, more at 6 or 10 MS/s (the lowest rate listed is used).
 - We have no SDRplay ourselves: the SDRplay settings follow a setup reported
   to work with an RSP1A. The gains it shows are approximate (an LNA state
   counted as 6 dB), and other RSP models have not been tried.

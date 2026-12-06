@@ -254,6 +254,20 @@ impl Radio {
         json!({"type": "serviceList", "ensembles": self.service_list.ensembles})
     }
 
+    /// The SoapySDR receivers found, the one in use first when the search
+    /// does not find it again (an Airspy's driver lists only receivers it
+    /// can open, so not the one open).
+    fn soapy_devices(&self) -> Vec<Value> {
+        let mut list = magicdab_sdr::list_soapy();
+        if let DeviceConfig::Soapy { args, .. } = &self.settings.device {
+            let (args, st) = (args.trim(), self.device.status());
+            if st.kind == "soapy" && st.connected && !args.is_empty() && !list.iter().any(|(a, _)| a == args) {
+                list.insert(0, (args.to_string(), st.name));
+            }
+        }
+        list.into_iter().map(|(args, label)| json!({"args": args, "label": label})).collect()
+    }
+
     pub(super) fn settings_json(&self) -> Value {
         let mut s = serde_json::to_value(&self.settings).unwrap_or(json!({}));
         if let Some(o) = s.as_object_mut() {
@@ -287,7 +301,7 @@ impl Radio {
             "settings": s,
             "rtlsdrDevices": magicdab_sdr::list_rtlsdr(),
             // (SoapySDR receivers: their arguments and names; none without libSoapySDR)
-            "soapyDevices": magicdab_sdr::list_soapy().into_iter().map(|(args, label)| json!({"args": args, "label": label})).collect::<Vec<_>>(),
+            "soapyDevices": self.soapy_devices(),
             // (false: the interface shows no FM settings, Android)
             "fmAvailable": crate::fmradio::AVAILABLE,
             // the GPS (gps.rs): its state and the last fix

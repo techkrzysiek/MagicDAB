@@ -143,7 +143,8 @@ function receiverRows(t: (k: string) => string, state: RadioState | null): [stri
     [t('rx_model'), dev.model ?? (dev.kind === 'rtltcp' ? null : dev.name)],
     [t('rx_chip'), dev.tuner],
     [t('rx_input'), input[dev.kind]],
-    [t('sample_rate'), sdr ? '2.048 MS/s' : null],
+    // (a receiver at another rate: its own, converted to 2.048 MS/s)
+    [t('sample_rate'), sdr ? (dev.deviceRate ? `${+(dev.deviceRate / 1e6).toFixed(3)} MS/s → 2.048 MS/s` : '2.048 MS/s') : null],
     // (a recording plays at the gain it was recorded with)
     [t('gain_mode'), sdr && dev.kind !== 'rawfile' && gain ? t('gain_' + gain) : null],
     [t('rx_stream_rate'), dev.streamRate ? `${dev.streamRate.toFixed(0)} kS/s` : null],

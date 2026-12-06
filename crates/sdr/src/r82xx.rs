@@ -63,6 +63,13 @@ fn sum(steps: &[i32; 16], index: usize) -> i32 {
     steps[..=index.min(15)].iter().sum()
 }
 
+/// The gain of a setting of the three stages (tenths of dB), on the scale of
+/// librtlsdr's table (the VGA counted from the one that table keeps), so the
+/// same tuner in another receiver (an Airspy) shows comparable gains.
+pub fn stages_gain(lna: usize, mix: usize, vga: usize) -> i32 {
+    sum(&LNA_STEPS, lna) + sum(&MIXER_STEPS, mix) + sum(&VGA_STEPS, vga) - sum(&VGA_STEPS, VGA_TABLE)
+}
+
 /// What a boost adds to the gain of a table setting (tenths of dB).
 pub fn boost_gain(mix: usize, step: usize) -> i32 {
     let (m, v) = boost_stages(mix, step);
