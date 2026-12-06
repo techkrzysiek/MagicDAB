@@ -470,6 +470,18 @@ if [ "$up" = 1 ]; then
 else
     warn "MagicDAB does not answer yet: journalctl -u $SVC -e shows why."
 fi
-[ "$FRESH" = 1 ] && say "First visit: the setup wizard asks for the tuner, the place and an admin password."
+if [ "$FRESH" = 1 ]; then
+    # (the program makes up an admin password at its first start and writes it
+    # only to its log: the wizard opens after that login, so it is shown here)
+    PW=$(sed -n 's/.*Generated admin password: \([a-z]*\).*/\1/p' "$DIR/data/magicdab.log" 2>/dev/null | tail -n 1)
+    [ -z "$PW" ] && have journalctl && PW=$(journalctl -u "$SVC" --no-pager -o cat 2>/dev/null | sed -n 's/.*Generated admin password: \([a-z]*\).*/\1/p' | tail -n 1)
+    if [ -n "$PW" ]; then
+        say "First visit: log in as administrator with the password $PW"
+        say "  (the setup wizard then asks for the tuner, the place and a password of your own)."
+    else
+        say "First visit: log in as administrator with the password from the log:"
+        say "  sudo grep -i 'admin password' $DIR/data/magicdab.log"
+    fi
+fi
 say "Updates: by themselves while no one listens (Settings > Internet > Updates)."
 say "Log: journalctl -u $SVC -f   Stop: systemctl stop $SVC   Remove: ... | sudo sh -s -- --uninstall"
