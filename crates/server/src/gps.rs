@@ -487,7 +487,7 @@ mod serial {
         // (COM10 and up only as \\.\COM10)
         let name = if path.starts_with(r"\\.\") { path.to_string() } else { format!(r"\\.\{path}") };
         let f = std::fs::OpenOptions::new().read(true).write(true).open(name)?;
-        let h = f.as_raw_handle() as *mut c_void;
+        let h = f.as_raw_handle();
         unsafe {
             let mut d: Dcb = std::mem::zeroed();
             d.len = std::mem::size_of::<Dcb>() as u32;
