@@ -177,6 +177,7 @@ impl Radio {
     }
 
     pub(super) fn scan_step(&mut self) {
+        let (no_signal, no_sync) = self.scan_patience();
         let Some(scan) = self.scan.as_mut() else { return };
         let elapsed = scan.since.elapsed();
         let mut next = false;
@@ -209,9 +210,9 @@ impl Radio {
                     }
                 }
                 let ens = &self.ensemble;
-                if !self.signal.signal && elapsed > Duration::from_millis(1500) {
+                if !self.signal.signal && elapsed > no_signal {
                     other_gain = true;
-                } else if !self.signal.synced && elapsed > dwell.max(Duration::from_secs(5)) {
+                } else if !self.signal.synced && elapsed > dwell.max(no_sync.max(Duration::from_secs(5))) {
                     log::debug!("scan: {} signal without sync", scan.channels[scan.index]);
                     other_gain = true;
                 } else if elapsed >= dwell && ens.eid.is_some() && ens.label.is_some() {
@@ -239,9 +240,7 @@ impl Radio {
                     && self.ensemble_changed.elapsed() > Duration::from_millis(2500);
                 // a synced ensemble with FIC errors gets more time to complete its labels
                 let weak = self.signal.synced && self.signal.fib_error_rate > 0.01;
-                if (!self.signal.signal && elapsed > Duration::from_millis(1500))
-                    || (!self.signal.synced && elapsed > Duration::from_millis(4000))
-                {
+                if (!self.signal.signal && elapsed > no_signal) || (!self.signal.synced && elapsed > no_sync) {
                     other_gain = true;
                 } else if complete
                     && elapsed > Duration::from_millis(3000)
@@ -441,6 +440,28 @@ impl Radio {
     /// the gain control got up to them (else the tuner is overloaded there),
     /// then, if a DAB signal showed at all, lower ones (a strong neighbouring
     /// multiplex may overload the tuner). False when none is left.
+    /// How long a channel may stay without signal, and without
+    /// synchronisation, before the scan moves on. A tuner sends samples at
+    /// once; a DTR-100 sends nothing before it locked, and its own tuning
+    /// takes 1 s on a clean channel but up to 8 s next to a strong one (and
+    /// on some multiplexes), so the scan waits for its result (at most 15 s,
+    /// a dongle that hangs), and once locked (5B here locked after 6 s) time
+    /// for its frames and FIC.
+    fn scan_patience(&self) -> (Duration, Duration) {
+        let (no_signal, no_sync) = (Duration::from_millis(1500), Duration::from_millis(4000));
+        let Some(d) = self.dtr100.as_ref().filter(|_| self.dongle_active()) else { return (no_signal, no_sync) };
+        let st = d.status();
+        let khz = self.frequency;
+        match (st.tried, st.locked) {
+            // (locked, maybe late: the frames and the FIC get their time from
+            // then on, counted from the tuning here)
+            (Some(t), Some(l)) if t == khz && l == khz => (Duration::from_secs(15), Duration::from_secs(17)),
+            // (tried and nothing there: the next channel)
+            (Some(t), _) if t == khz => (Duration::ZERO, no_sync),
+            _ => (Duration::from_secs(15), Duration::from_secs(17)),
+        }
+    }
+
     fn scan_other_gain(&mut self) -> bool {
         if !self.gain_seek_active() || !self.device_running {
             return false;

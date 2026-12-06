@@ -141,54 +141,7 @@ impl Radio {
                 self.time = Some(t);
                 self.hub.broadcast_main(text(&self.time_json()));
             }
-            RxEvent::Tii { codes, pairs } => {
-                if self.awaiting_retune {
-                    return;
-                }
-                self.tii_codes = codes;
-                self.refresh_tii();
-                self.broadcast_tii();
-                if self.dxrec_recording() {
-                    let rec = self.tii_for_dxrec(&pairs);
-                    self.dxrec_side(crate::dxrec::SideKind::Tii, rec);
-                }
-                let pm = json!({"type": "tiiPairs", "pairs": pairs.iter().map(|p| r1(*p)).collect::<Vec<_>>()});
-                self.hub.broadcast(text(&pm), |c| c.subs.tii_pairs && c.on_main());
-                if let Some(scan) = self.scan.as_mut() {
-                    scan.tii_results += 1;
-                    for c in &self.tii_codes {
-                        let code = format!("{}-{}", c.main, c.sub);
-                        let n = scan.tii_count.entry(code.clone()).or_insert(0);
-                        *n += 1;
-                        if *n >= TII_CONFIRM && !scan.tii.contains(&code) {
-                            scan.tii.push(code);
-                        }
-                        if let Some(dx) = scan.dx.as_mut() {
-                            let e = dx.tii.entry((c.main, c.sub)).or_insert(f32::MIN);
-                            *e = e.max(c.level_db);
-                        }
-                    }
-                } else if self.signal.synced {
-                    // tuned by hand: the codes join the multiplex's entry of the
-                    // station list, which the server map gets (scans: scan.rs)
-                    if let (Some(ch), Some(eid)) = (self.channel.clone(), self.ensemble.eid) {
-                        let mut codes: Vec<String> = Vec::new();
-                        for c in &self.tii_codes {
-                            let code = format!("{}-{}", c.main, c.sub);
-                            let n = self.tii_count.entry(code.clone()).or_insert(0);
-                            *n += 1;
-                            if *n >= TII_CONFIRM {
-                                codes.push(code);
-                            }
-                        }
-                        if self.service_list.heard(&ch, eid, self.signal.snr, &codes) {
-                            self.service_list.save(&self.data_dir);
-                            self.hub.broadcast_all(text(&self.service_list_json()));
-                        }
-                    }
-                }
-                self.log_tii();
-            }
+            RxEvent::Tii { codes, pairs } => self.take_tii(codes, pairs),
             RxEvent::Spectrum { spectrum, null, freq_offset, constellation, impulse, advance, noise } => {
                 let n = spectrum.len();
                 let k = impulse.len();
@@ -331,6 +284,9 @@ impl Radio {
                 let ch = self.channel.clone().unwrap_or_default();
                 note_data_progress(&mut self.data_progress, &ch, sid, scid, ua_type, progress, objects);
                 self.broadcast_data_progress();
+                if ua_type == 0x007 && self.dongle_active() {
+                    self.update_dongle_data();
+                }
             }
             RxEvent::XpadProgress { key, objects } => {
                 let app = self.slideshow_app_type(key);
@@ -469,6 +425,82 @@ impl Radio {
 
     fn slideshow_app_type(&self, key: ServiceKey) -> u8 {
         slideshow_app(&self.ensemble, key)
+    }
+
+    /// A DTR-100 that plays: the transmitter codes of its own TII detection,
+    /// a new reading about every second, as the receiver's would come (the
+    /// strongest at 0 dB; the chip gives no level for the others).
+    pub(super) fn dongle_tii(&mut self) {
+        let Some(st) = self.dtr100.as_ref().filter(|_| self.dongle_active()).map(|d| d.status()) else { return };
+        if st.tii_seq == self.dongle_tii_seen || st.locked.is_none() {
+            return;
+        }
+        self.dongle_tii_seen = st.tii_seq;
+        let codes = st
+            .tii
+            .iter()
+            .enumerate()
+            .map(|(i, &(main, sub))| TiiCode {
+                main,
+                sub,
+                level_db: if i == 0 { 0.0 } else { f32::NAN },
+                strength: 0.0,
+                margin_db: f32::NAN,
+                snr_db: None,
+            })
+            .collect();
+        self.take_tii(codes, Vec::new());
+    }
+
+    /// Transmitter codes found (the receiver's own TII detection, or a DTR-100's,
+    /// `dongle_tii`): shown, confirmed into the station list, logged.
+    pub(super) fn take_tii(&mut self, codes: Vec<TiiCode>, pairs: Vec<f32>) {
+        if self.awaiting_retune {
+            return;
+        }
+        self.tii_codes = codes;
+        self.refresh_tii();
+        self.broadcast_tii();
+        if self.dxrec_recording() {
+            let rec = self.tii_for_dxrec(&pairs);
+            self.dxrec_side(crate::dxrec::SideKind::Tii, rec);
+        }
+        let pm = json!({"type": "tiiPairs", "pairs": pairs.iter().map(|p| r1(*p)).collect::<Vec<_>>()});
+        self.hub.broadcast(text(&pm), |c| c.subs.tii_pairs && c.on_main());
+        if let Some(scan) = self.scan.as_mut() {
+            scan.tii_results += 1;
+            for c in &self.tii_codes {
+                let code = format!("{}-{}", c.main, c.sub);
+                let n = scan.tii_count.entry(code.clone()).or_insert(0);
+                *n += 1;
+                if *n >= TII_CONFIRM && !scan.tii.contains(&code) {
+                    scan.tii.push(code);
+                }
+                if let Some(dx) = scan.dx.as_mut() {
+                    let e = dx.tii.entry((c.main, c.sub)).or_insert(f32::MIN);
+                    *e = e.max(c.level_db);
+                }
+            }
+        } else if self.signal.synced {
+            // tuned by hand: the codes join the multiplex's entry of the
+            // station list, which the server map gets (scans: scan.rs)
+            if let (Some(ch), Some(eid)) = (self.channel.clone(), self.ensemble.eid) {
+                let mut codes: Vec<String> = Vec::new();
+                for c in &self.tii_codes {
+                    let code = format!("{}-{}", c.main, c.sub);
+                    let n = self.tii_count.entry(code.clone()).or_insert(0);
+                    *n += 1;
+                    if *n >= TII_CONFIRM {
+                        codes.push(code);
+                    }
+                }
+                if self.service_list.heard(&ch, eid, self.signal.snr, &codes) {
+                    self.service_list.save(&self.data_dir);
+                    self.hub.broadcast_all(text(&self.service_list_json()));
+                }
+            }
+        }
+        self.log_tii();
     }
 
     pub(super) fn tii_json(&self) -> Value {

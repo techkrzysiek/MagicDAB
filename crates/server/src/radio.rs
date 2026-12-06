@@ -284,6 +284,12 @@ pub struct Radio {
     samples_off: Arc<AtomicBool>,
     /// The SoapySDR receivers' list as last sent (its search runs in the background).
     soapy_list_sent: u64,
+    /// The DTR-100's TII reading last taken (`dongle_tii`).
+    dongle_tii_seen: u64,
+    /// The dongle's SPI collection (radio/device.rs dongle_data): the
+    /// ensemble whose SPI streams and since when, and the ensembles done.
+    dongle_spi: Option<(u16, Instant)>,
+    dongle_spi_done: HashMap<u16, Instant>,
     /// Reconnections in a row for want of samples (a reset on USB after the second).
     quiet_reconnects: u32,
     last_service_check: Instant,
@@ -628,6 +634,9 @@ impl Radio {
             samples_at: Arc::new(AtomicU64::new(0)),
             samples_off: Arc::new(AtomicBool::new(false)),
             soapy_list_sent: 0,
+            dongle_tii_seen: 0,
+            dongle_spi: None,
+            dongle_spi_done: HashMap::new(),
             quiet_reconnects: 0,
             last_service_check: Instant::now(),
             rx,
@@ -1309,6 +1318,7 @@ impl Radio {
             self.soapy_list_sent = found;
             self.hub.broadcast(text(&self.settings_json()), |c| c.admin);
         }
+        self.dongle_tii();
         self.speaker_tick();
         self.streams_tick();
         if self.scan.is_some() {

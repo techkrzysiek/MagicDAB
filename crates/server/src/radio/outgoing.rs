@@ -199,6 +199,14 @@ impl Radio {
             v["input"] = json!("dongle");
             v["bars"] = json!(st.locked.map(|_| st.bars).unwrap_or(0));
             v["cer"] = json!(st.cer);
+            // (the dongle's own level: no samples here to measure one from)
+            v["rfLevel"] = json!(st.locked.and(st.rf_level));
+            v["rssi"] = json!(st.locked.and(st.rssi));
+            // (the chip's own SNR: the receiver sees no null symbol to measure one)
+            if let Some(snr) = st.locked.and(st.snr) {
+                v["snr"] = json!(snr);
+                v["chipSnr"] = json!(snr);
+            }
         }
         v
     }

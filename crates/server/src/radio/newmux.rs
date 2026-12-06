@@ -108,8 +108,11 @@ impl Radio {
         p.fib_sum += self.signal.fib_error_rate;
         for c in &self.tii_codes {
             let e = p.tii.entry((c.main, c.sub)).or_default();
-            e.0 += c.level_db;
-            e.1 += 1;
+            // (a DTR-100 gives no level for its weaker codes)
+            if c.level_db.is_finite() {
+                e.0 += c.level_db;
+                e.1 += 1;
+            }
             if let Some(v) = c.snr_db {
                 e.2 += v;
                 e.3 += 1;

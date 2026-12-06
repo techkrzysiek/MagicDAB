@@ -1,7 +1,8 @@
 //! A DTR-100 / C100 USB DAB dongle as the tuner (magicdab_sdr::dtr100): the
 //! dongle demodulates and hands out the FIC and one sub-channel, which reach
 //! the receiver as frames like those of an ETI / EDI stream (the same path as
-//! etiinput.rs). One sub-channel at a time: one station for everybody.
+//! etiinput.rs). One sub-channel at a time: one station for everybody; next
+//! to it a packet mode one (SPI), where the chip's sub-channels are read.
 
 use crossbeam_channel::{Receiver, Sender, TrySendError};
 use magicdab_dab::crc::{check_crc16, check_firecode};
@@ -26,6 +27,7 @@ enum Cmd {
     /// Tune (kHz); None: another source has the channel, the dongle idles.
     Tune(Option<u32>),
     Stream(Option<Stream>),
+    Data(Option<Stream>),
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -37,13 +39,30 @@ pub struct Status {
     pub error: Option<String>,
     /// The tuned frequency (kHz) once the dongle locked.
     pub locked: Option<u32>,
+    /// The frequency (kHz) of the last tuning that finished, locked or not
+    /// (the chip takes about 2 s; the band scan waits for it).
+    #[serde(skip)]
+    pub tried: Option<u32>,
     /// 0..4, as the dongle reports reception.
     pub bars: u8,
     /// The chip's channel error rate: 0 = perfect, 2000 = nothing.
     pub cer: Option<u32>,
+    /// The RF level from the chip's gain stages: as the chip reckons it
+    /// (dBm × 10), and in dBm after the calibration; the chip's own SNR (dB).
+    pub rssi: Option<i32>,
+    pub rf_level: Option<f32>,
+    pub snr: Option<f32>,
+    /// Transmitter codes of the chip's TII detection (main, sub), strongest
+    /// first, and a count of the readings (a new one every second).
+    #[serde(skip)]
+    pub tii: Vec<(u8, u8)>,
+    #[serde(skip)]
+    pub tii_seq: u64,
     /// Audio read from the chip (this stick's controller passes none on).
     pub chip_audio: bool,
     pub subchannel: Option<u8>,
+    /// The packet mode sub-channel (SPI) streaming next to it.
+    pub data_subchannel: Option<u8>,
     /// Frames the receiver could not take (a computer too slow for it).
     pub dropped: u64,
 }
@@ -75,6 +94,12 @@ impl Dtr100Input {
                     need_tune: false,
                     want_stream: None,
                     playing: None,
+                    want_data: None,
+                    data_playing: None,
+                    packets: Packets::default(),
+                    data_out: Vec::new(),
+                    data_overruns_known: 0,
+                    data_seen: (0, 0, 0, 0),
                     framer: Framer::default(),
                     fic_aligner: FicAligner::default(),
                     fic: Vec::new(),
@@ -85,6 +110,7 @@ impl Dtr100Input {
                     last_fic: now,
                     full: false,
                     overruns_seen: 0,
+                    polls_seen: 0,
                     overruns_at: now,
                     overruns_known: 0,
                     overrun_at: None,
@@ -103,6 +129,11 @@ impl Dtr100Input {
 
     pub fn set_stream(&self, stream: Option<Stream>) {
         let _ = self.cmd.send(Cmd::Stream(stream));
+    }
+
+    /// A packet mode sub-channel to stream next to the audio (SPI).
+    pub fn set_data(&self, stream: Option<Stream>) {
+        let _ = self.cmd.send(Cmd::Data(stream));
     }
 
     pub fn status(&self) -> Status {
@@ -129,6 +160,15 @@ struct Worker {
     need_tune: bool,
     want_stream: Option<Stream>,
     playing: Option<Stream>,
+    want_data: Option<Stream>,
+    data_playing: Option<Stream>,
+    packets: Packets,
+    /// Whole packets of the data sub-channel, carried by the next audio frame.
+    data_out: Vec<u8>,
+    /// The data buffer's overruns the packet finder knows of, and the
+    /// overruns, packets and packets with a bad CRC at the last report.
+    data_overruns_known: u64,
+    data_seen: (u64, u64, u64, u64),
     framer: Framer,
     fic_aligner: FicAligner,
     /// FIC read while a sub-channel streams, carried by its next frame.
@@ -142,6 +182,8 @@ struct Worker {
     full: bool,
     /// The chip's buffer overruns counted at the last report, and when.
     overruns_seen: u64,
+    /// The chip reading last passed on (`Signal::polls`).
+    polls_seen: u64,
     overruns_at: Instant,
     /// The overruns the framer knows of; when the last one was (until its
     /// frames come again).
@@ -160,9 +202,11 @@ impl Worker {
                         if k != self.want {
                             self.want = k;
                             self.need_tune = true;
+                            self.status.lock().tried = None;
                         }
                     }
                     Cmd::Stream(s) => self.want_stream = s,
+                    Cmd::Data(s) => self.want_data = s,
                 }
             }
             if self.want.is_none() {
@@ -231,6 +275,8 @@ impl Worker {
         log::warn!("DTR-100: {e}; opening it again");
         self.dev = None;
         self.playing = None;
+        self.data_playing = None;
+        self.data_out.clear();
         self.tuned = None;
         self.need_tune = true;
         self.framer.reset();
@@ -241,13 +287,19 @@ impl Worker {
         st.error = Some(e.clone());
         st.locked = None;
         st.subchannel = None;
+        st.data_subchannel = None;
         st.cer = None;
+        st.rssi = None;
+        st.rf_level = None;
+        st.snr = None;
+        st.tii.clear();
         // (a dongle still there that did not answer is opened again at once)
         let wait = if e.contains("(timeout)") { Duration::from_millis(100) } else { Duration::from_secs(2) };
         self.open_at = Instant::now() + wait;
     }
 
     fn idle(&mut self, d: &mut Dtr100) -> Result<(), String> {
+        self.data_playing = None;
         if self.playing.take().is_some() {
             d.stop_audio()?;
         }
@@ -255,6 +307,7 @@ impl Worker {
             let mut st = self.status.lock();
             st.locked = None;
             st.subchannel = None;
+            st.data_subchannel = None;
         }
         Ok(())
     }
@@ -268,6 +321,7 @@ impl Worker {
         }
         if self.need_tune || (self.tuned.is_none() && Instant::now() >= self.retune_at) {
             self.need_tune = false;
+            self.data_playing = None;
             if self.playing.take().is_some() {
                 d.stop_audio()?;
             }
@@ -278,7 +332,12 @@ impl Worker {
                 let mut st = self.status.lock();
                 st.locked = None;
                 st.subchannel = None;
+                st.data_subchannel = None;
                 st.cer = None;
+                st.rssi = None;
+                st.rf_level = None;
+                st.snr = None;
+                st.tii.clear();
             }
             let t = d.tune(khz, true)?;
             self.tuned = t.locked.then_some(khz);
@@ -291,6 +350,7 @@ impl Worker {
             }
             let mut st = self.status.lock();
             st.locked = self.tuned;
+            st.tried = Some(khz);
             st.bars = t.bars;
             return Ok(());
         }
@@ -299,6 +359,8 @@ impl Worker {
             return Ok(());
         }
         if self.want_stream != self.playing {
+            // (the data sub-channel goes with the audio, and comes after it)
+            self.data_playing = None;
             if self.playing.take().is_some() {
                 d.stop_audio()?;
             }
@@ -309,6 +371,25 @@ impl Worker {
             self.framer.reset();
             self.status.lock().subchannel = self.playing.map(|s| s.subch);
         }
+        // a packet mode sub-channel (SPI) next to the audio, from the chip
+        let want_data = self.want_data.filter(|_| self.playing.is_some() && d.reads_chip());
+        if want_data != self.data_playing {
+            if self.data_playing.take().is_some() {
+                d.stop_data()?;
+            }
+            if let Some(s) = want_data {
+                d.start_data(s.subch, s.bitrate)?;
+                self.data_playing = Some(s);
+                log::info!("DTR-100: data sub-channel {} ({} kbit/s) streams next to the audio", s.subch, s.bitrate);
+            } else {
+                log::info!("DTR-100: no data sub-channel next to the audio");
+            }
+            // (the audio buffer started again: its stream jumped)
+            self.framer.lost();
+            self.packets.lost();
+            self.data_out.clear();
+            self.status.lock().data_subchannel = self.data_playing.map(|s| s.subch);
+        }
         let mut busy = false;
         // the sub-channel first: its buffer in the chip holds a fraction of a
         // second of a 192 kbit/s station, read too late it starts again (audio
@@ -316,6 +397,14 @@ impl Worker {
         if let Some(s) = self.playing {
             for _ in 0..4 {
                 let data = d.msc_read()?;
+                if d.data_overruns != self.data_overruns_known {
+                    self.data_overruns_known = d.data_overruns;
+                    self.packets.lost();
+                }
+                let raw = d.take_data();
+                if self.data_playing.is_some() && !raw.is_empty() {
+                    self.packets.push(&raw, &mut self.data_out);
+                }
                 if d.overruns != self.overruns_known {
                     // the buffer started again: the stream jumped, its
                     // superframes are looked for at once
@@ -335,14 +424,20 @@ impl Worker {
                 }
                 for f in frames {
                     let fic = std::mem::take(&mut self.fic);
-                    self.send(EtiFrame { fic, streams: vec![(s.subch, f)] });
+                    let mut streams = vec![(s.subch, f)];
+                    if let Some(ds) = self.data_playing.filter(|_| !self.data_out.is_empty()) {
+                        streams.push((ds.subch, std::mem::take(&mut self.data_out)));
+                    }
+                    self.send(EtiFrame { fic, streams });
                 }
             }
         }
-        // the FIC as it comes; next to a sub-channel every 150 ms (the vendor's
+        // the FIC as it comes; next to a sub-channel every 150 ms, right after
+        // an audio read, when the next one is furthest away (the vendor's
         // library serialises the two reads too; the stations' names come from
         // it, not their audio)
-        if self.playing.is_none() || self.fic_at.elapsed() >= Duration::from_millis(150) {
+        let fic_due = self.fic_at.elapsed() >= Duration::from_millis(150) && busy || self.fic_at.elapsed() >= Duration::from_millis(400);
+        if self.playing.is_none() || fic_due {
             if let Some(raw) = d.fic_read()? {
                 // (not ready yet: asked again in the next round, not 150 ms
                 // later, or the ready moments are missed time after time and
@@ -385,11 +480,33 @@ impl Worker {
                 let kbps = self.playing.map_or(0, |s| s.bitrate);
                 log::info!("DTR-100: the chip's sub-channel buffer ran over {n} time(s) in the last minute ({kbps} kbit/s): audio lost");
             }
+            if let Some(ds) = self.data_playing {
+                let (o, p, b, f) = self.data_seen;
+                self.data_seen = (d.data_overruns, self.packets.packets, self.packets.bad, self.packets.fec);
+                log::info!(
+                    "DTR-100: data sub-channel {} in the last minute: {} packets ({} FEC), {} with a bad CRC, {} overruns of its buffer",
+                    ds.subch,
+                    self.packets.packets - p,
+                    self.packets.fec - f,
+                    self.packets.bad - b,
+                    d.data_overruns - o
+                );
+            }
         }
         if let Some(sig) = d.signal() {
             let mut st = self.status.lock();
             st.bars = sig.bars;
             st.cer = Some(sig.cer);
+            st.rssi = sig.rssi;
+            st.rf_level = sig.rssi.map(magicdab_sdr::dtr100::rssi_dbm);
+            st.snr = sig.snr.map(|s| s as f32 / 10.0);
+            let tii: Vec<(u8, u8)> = sig.tii.iter().flatten().copied().collect();
+            // (a new reading of the chip: the codes it found then)
+            if sig.polls != self.polls_seen {
+                self.polls_seen = sig.polls;
+                st.tii = if sig.cer < magicdab_sdr::dtr100::SIGNAL_NONE { tii } else { Vec::new() };
+                st.tii_seq += 1;
+            }
             st.chip_audio = d.chip_audio();
         }
         if !busy {
@@ -591,6 +708,85 @@ impl Framer {
     }
 }
 
+/// Packets of a packet mode sub-channel out of the dongle's byte stream
+/// (no frame boundaries): found by their CRC (two good ones in a row), then
+/// taken one after the other by the length in their headers. A packet with a
+/// bad CRC goes on too (the receiver counts it), three in a row: looked for again.
+#[derive(Default)]
+struct Packets {
+    buf: Vec<u8>,
+    synced: bool,
+    bad_in_row: u32,
+    /// Packets passed on, those of them with a bad CRC, and FEC packets.
+    packets: u64,
+    bad: u64,
+    fec: u64,
+}
+
+impl Packets {
+    fn lost(&mut self) {
+        self.buf.clear();
+        self.synced = false;
+        self.bad_in_row = 0;
+    }
+
+    /// Packet length (24, 48, 72 or 96 bytes) from the first header byte.
+    fn len(first: u8) -> usize {
+        24 * (1 + (first >> 6) as usize)
+    }
+
+    fn good_at(buf: &[u8], o: usize) -> Option<usize> {
+        let n = Self::len(*buf.get(o)?);
+        (o + n <= buf.len() && check_crc16(&buf[o..o + n])).then_some(n)
+    }
+
+    fn push(&mut self, data: &[u8], out: &mut Vec<u8>) {
+        self.buf.extend_from_slice(data);
+        loop {
+            if !self.synced {
+                let buf = &self.buf;
+                let found = (0..buf.len()).find(|&o| Self::good_at(buf, o).is_some_and(|n| Self::good_at(buf, o + n).is_some()));
+                match found {
+                    Some(o) => {
+                        self.buf.drain(..o);
+                        self.synced = true;
+                        self.bad_in_row = 0;
+                    }
+                    None => {
+                        // (two packets of the longest kind may still come together)
+                        let keep = self.buf.len().min(2 * 96 - 1);
+                        self.buf.drain(..self.buf.len() - keep);
+                        return;
+                    }
+                }
+            }
+            let Some(&first) = self.buf.first() else { return };
+            let n = Self::len(first);
+            if self.buf.len() < n {
+                return;
+            }
+            // (packet mode FEC: address 1022, its CRC field is parity)
+            let fec = n == 24 && ((self.buf[0] as u16 & 3) << 8 | self.buf[1] as u16) == 1022;
+            if fec {
+                self.fec += 1;
+            }
+            if fec || check_crc16(&self.buf[..n]) {
+                self.bad_in_row = 0;
+            } else {
+                self.bad_in_row += 1;
+                if self.bad_in_row >= 3 {
+                    self.synced = false;
+                    self.buf.drain(..1);
+                    continue;
+                }
+                self.bad += 1;
+            }
+            self.packets += 1;
+            out.extend(self.buf.drain(..n));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -678,5 +874,50 @@ mod tests {
         f.push(&vec![0u8; 1000], &s, |x| frames.push(x));
         assert_eq!(frames.len(), 2);
         assert_eq!(frames[0].len(), 384);
+    }
+
+    /// A packet of `len` bytes (24..96) for address 1, with its CRC.
+    fn packet(len: usize, k: u8) -> Vec<u8> {
+        let mut p = vec![0u8; len];
+        p[0] = ((len / 24 - 1) as u8) << 6 | 0b1100;
+        p[1] = 1;
+        p[2] = 10;
+        p[3] = k;
+        let crc = magicdab_dab::crc::crc16_ccitt(&p[..len - 2]);
+        p[len - 2..].copy_from_slice(&crc.to_be_bytes());
+        p
+    }
+
+    #[test]
+    fn packets_are_found_in_the_byte_stream() {
+        let stream: Vec<u8> = (0..20u8).flat_map(|k| packet(if k % 3 == 0 { 48 } else { 24 }, k)).collect();
+        let mut p = Packets::default();
+        let mut out = Vec::new();
+        // a stream that starts in the middle of a packet, in reads of odd sizes
+        for c in stream[30..].chunks(37) {
+            p.push(c, &mut out);
+        }
+        // (the first whole one: packet 1, at byte 48)
+        assert_eq!(out[..], stream[48..]);
+        assert_eq!((p.packets, p.bad), (19, 0));
+        // a bad CRC goes on as it came, the stream stays in step
+        let mut bad = packet(24, 99);
+        bad[5] ^= 1;
+        let mut out = Vec::new();
+        p.push(&[bad.clone(), packet(24, 100)].concat(), &mut out);
+        assert_eq!(out, [bad, packet(24, 100)].concat());
+        assert_eq!(p.bad, 1);
+        // packet mode FEC (address 1022): its CRC field is parity, the stream stays in step
+        let fec: Vec<u8> = (0..9u8)
+            .flat_map(|k| {
+                let mut f = vec![k.wrapping_mul(37); 24];
+                (f[0], f[1]) = (0x03, 0xFE);
+                f
+            })
+            .collect();
+        let mut out = Vec::new();
+        p.push(&[fec.clone(), packet(48, 101)].concat(), &mut out);
+        assert_eq!(out, [fec, packet(48, 101)].concat());
+        assert_eq!((p.bad, p.fec), (1, 9));
     }
 }

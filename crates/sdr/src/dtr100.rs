@@ -27,6 +27,13 @@ pub const SIGNAL_WEAK: u32 = 700;
 const MCU_GRACE: Duration = Duration::from_millis(2000);
 /// Read size and threshold when audio comes straight from the chip (as DABdream+ does).
 const CHIP_READ: usize = 0x800;
+/// About this much of a data sub-channel (SPI) per read of the chip's data
+/// buffer (whole CIFs): half a second at 16 kbit/s.
+const DATA_READ: usize = 480;
+/// Page 9, 0x7D: the whole buffer memory to the audio (7 kB), or shared with
+/// the data buffer (4 kB for the audio).
+const MEM_AUDIO_ONLY: u8 = 0x10;
+const MEM_SHARED: u8 = 0x00;
 const INTERFACE_TRIES: u32 = 100;
 const CLOCK_PLAN_FAILED: i32 = -14;
 
@@ -274,6 +281,13 @@ pub struct Signal {
     pub weak: bool,
     /// The chip's CER: 0 = perfect, 2000 = nothing.
     pub cer: u32,
+    /// The RF level (dBm × 10, `rssi_dbm`) and the chip's SNR (dB × 10).
+    pub rssi: Option<i32>,
+    pub snr: Option<i32>,
+    /// Transmitter codes of the chip's TII detection (main, sub), strongest first.
+    pub tii: [Option<(u8, u8)>; 2],
+    /// Readings of the chip so far (a new one about every second).
+    pub polls: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -311,6 +325,15 @@ pub struct Dtr100 {
     audio_at: Option<Instant>,
     chip_sig: Option<u32>,
     chip_sig_at: Option<Instant>,
+    /// The RF level (`rf_rssi`) and the chip's SNR (`chip_snr`), with the CER.
+    rssi: Option<i32>,
+    snr: Option<i32>,
+    /// The transmitters of the chip's TII detection (`chip_tii`), and how
+    /// many times the chip's signal was read (once a second while it plays).
+    tii: [Option<(u8, u8)>; 2],
+    polls: u64,
+    /// Which reading comes next (`msc_read`).
+    poll_step: u8,
     /// A sub-channel streams: the register reads of every few milliseconds
     /// wait for a reply as long as normal ones take, not as long as the
     /// chip's start (STEADY_REPLY_MS).
@@ -324,6 +347,14 @@ pub struct Dtr100 {
     /// Since the last overrun: when, and the empty polls of the buffer since
     /// (logged when the data comes again).
     after_overrun: Option<(Instant, u32)>,
+    /// A data sub-channel (SPI) from the chip's other buffer (MSC0, the data
+    /// buffer of RAON's T-DMB driver) next to the audio (MSC1): its id, the
+    /// bytes per read, what was read and not taken yet.
+    data_subch: Option<u8>,
+    data_size: usize,
+    data: Vec<u8>,
+    /// Times that buffer ran over or under and started again (bytes lost).
+    pub data_overruns: u64,
 }
 
 /// Time a reply of the controller gets while a sub-channel streams (normally
@@ -363,10 +394,19 @@ impl Dtr100 {
             audio_at: None,
             chip_sig: None,
             chip_sig_at: None,
+            rssi: None,
+            snr: None,
+            tii: [None; 2],
+            polls: 0,
+            poll_step: 0,
             streaming: false,
             overruns: 0,
             reply_max: [0; 2],
             after_overrun: None,
+            data_subch: None,
+            data_size: 0,
+            data: Vec::new(),
+            data_overruns: 0,
         };
         let stale = d.drain_stale(64);
         if stale > 0 {
@@ -397,6 +437,12 @@ impl Dtr100 {
     /// Audio is read from the DAB chip (the controller of this stick passes none on).
     pub fn chip_audio(&self) -> bool {
         self.chip_audio
+    }
+
+    /// The sub-channels are read from the chip, not from the controller's
+    /// buffer: a data sub-channel can stream next to the audio.
+    pub fn reads_chip(&self) -> bool {
+        self.fw <= 1 || self.chip_audio
     }
 
     // --- transport
@@ -639,6 +685,11 @@ impl Dtr100 {
         self.page(9)?;
         let v = self.r1(0x31)?;
         self.wreg(0x31, v & 0xFC)?;
+        // the audio buffer gets the chip's whole memory, 7 kB ("7KB memory
+        // use" of RAON's driver, for one sub-channel): with 4 kB the register
+        // reads next to a 192 kbit/s station made it run over. The chip keeps
+        // the setting until it loses power: set either way.
+        self.wreg(0x7D, MEM_AUDIO_ONLY)?;
         self.page(7)?;
         self.wlist(&[0x77, 0x14, 0x04, 0x28, 0x0C, 0xF5])?;
         self.rf_init_dab()?;
@@ -1017,6 +1068,9 @@ impl Dtr100 {
         };
         self.chip_sig = None;
         self.mcu_signal = None;
+        self.rssi = if locked { self.rf_rssi().ok() } else { None };
+        self.snr = if locked { self.chip_snr().ok().flatten() } else { None };
+        self.tii = [None; 2];
         Ok(Tuned { locked, bars, detail: format!("{info:?}") })
     }
 
@@ -1113,6 +1167,7 @@ impl Dtr100 {
     }
 
     pub fn stop_audio(&mut self) -> Result<(), String> {
+        self.stop_data()?;
         self.audio_at = None;
         self.streaming = false;
         if let Some(s) = self.subch.take() {
@@ -1157,6 +1212,10 @@ impl Dtr100 {
             self.page(9)?;
             let st = self.rreg(0x33, 3)?[0];
             self.last_chip_status = st;
+            // (the data buffer is read right after the audio buffer, when the
+            // next audio read is furthest away: read at any moment, at 192
+            // kbit/s the audio buffer ran over 12 to 17 times a minute)
+            let data_pending = self.data_subch.is_some() && st & 0x0E != 0;
             if st & 0x70 == 0 {
                 if let Some((_, polls)) = &mut self.after_overrun {
                     *polls += 1;
@@ -1177,6 +1236,9 @@ impl Dtr100 {
             let data = self.rreg(0x10, n)?;
             self.page(9)?;
             self.wreg(0x35, 0x04)?;
+            if data_pending {
+                self.data_read(st)?;
+            }
             if let Some((at, polls)) = self.after_overrun.take() {
                 log::info!(
                     "DTR-100: sub-channel data again {} ms after the overrun ({polls} empty polls, status {st:#04x})",
@@ -1208,16 +1270,99 @@ impl Dtr100 {
         Ok(r[4..4 + got].to_vec())
     }
 
+    /// Streams a packet mode sub-channel (SPI) too, while the audio plays:
+    /// the chip has a second buffer (MSC0) and four more sub-channel slots
+    /// for it (RAON's T-DMB driver puts data services there); the first of
+    /// them is used. Only where the sub-channels are read from the chip.
+    pub fn start_data(&mut self, subchannel: u8, bitrate_kbps: u16) -> Result<(), String> {
+        let n = bitrate_kbps as usize * 3;
+        if subchannel > 0x3F || n == 0 || n > DATA_READ || !self.reads_chip() {
+            return Err(format!("bad data sub-channel {subchannel} / size {n}"));
+        }
+        self.stop_data()?;
+        let size = DATA_READ / n * n;
+        // memory for the data buffer (the audio buffer starts again)
+        self.page(9)?;
+        self.wlist(&[0x7D, MEM_SHARED, 0x48, 0x00, 0x48, 0x05, 0x35, 0x04])?;
+        self.wreg(0x3D, 0x80 | subchannel)?;
+        // threshold, buffer cleared and on (interrupt at the threshold), its interrupt cleared
+        self.wlist(&[0x50, (size >> 8 & 0x0F) as u8, 0x51, (size & 0xFF) as u8, 0x47, 0x00, 0x47, 0x05, 0x35, 0x02])?;
+        self.page(7)?;
+        self.irq_mask &= !0x0E;
+        let m = self.irq_mask;
+        self.wreg(0x62, m)?;
+        self.page(9)?;
+        self.data_subch = Some(subchannel);
+        self.data_size = size;
+        self.data.clear();
+        Ok(())
+    }
+
+    pub fn stop_data(&mut self) -> Result<(), String> {
+        let Some(s) = self.data_subch.take() else { return Ok(()) };
+        self.data.clear();
+        self.page(9)?;
+        self.wlist(&[0x3D, s, 0x47, 0x00, 0x35, 0x02])?;
+        // the whole memory to the audio again (its buffer starts again)
+        self.wlist(&[0x7D, MEM_AUDIO_ONLY, 0x48, 0x00, 0x48, 0x05, 0x35, 0x04])?;
+        self.page(7)?;
+        self.irq_mask |= 0x0E;
+        let m = self.irq_mask;
+        self.wreg(0x62, m)?;
+        self.page(9)
+    }
+
+    /// The data sub-channel's bytes read since the last call (possibly none).
+    pub fn take_data(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.data)
+    }
+
+    /// The data buffer after a status read (page 9, `st` its status byte).
+    fn data_read(&mut self, st: u8) -> Result<(), String> {
+        if st & 0x0C != 0 {
+            // under/overrun: the buffer starts again
+            self.data_overruns += 1;
+            return self.wlist(&[0x47, 0x00, 0x47, 0x05, 0x35, 0x02]);
+        }
+        self.page(0x0B)?;
+        let d = self.rreg(0x10, self.data_size)?;
+        self.page(9)?;
+        self.wreg(0x35, 0x02)?;
+        self.data.extend_from_slice(&d);
+        Ok(())
+    }
+
     /// Sub-channel bytes received since the last call (possibly none). A stick
     /// whose controller passes no audio on within 2 s of the first start is
     /// read from the chip instead, as DABdream+ reads every C100.
     pub fn msc_read(&mut self) -> Result<Vec<u8>, String> {
         let data = self.msc_read_raw(4096)?;
         if self.chip_audio {
-            // (a dozen register reads: not too often next to the audio)
-            if self.chip_sig_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(1000)) {
+            // (register reads keep the sub-channel waiting: one small group at
+            // a time, a quarter of a second apart, each value once a second,
+            // right after a read of the audio buffer, when its next read is
+            // furthest away; a second without one: anyway. All of them at
+            // once at any moment, the chip's buffer ran over at every reading,
+            // the audio stuttered and the slideshow lost its pieces.)
+            let since = self.chip_sig_at.map(|t| t.elapsed());
+            let due = since.is_none_or(|t| t >= Duration::from_millis(250)) && !data.is_empty()
+                || since.is_some_and(|t| t >= Duration::from_secs(1));
+            if due {
                 self.chip_sig_at = Some(Instant::now());
-                self.chip_sig = Some(self.chip_signal()?);
+                match self.poll_step {
+                    0 => {
+                        self.chip_sig = Some(self.chip_signal()?);
+                        self.polls += 1;
+                    }
+                    1 => self.rssi = Some(self.rf_rssi()?),
+                    2 => self.snr = self.chip_snr()?,
+                    _ => self.tii = self.chip_tii()?,
+                }
+                self.poll_step = (self.poll_step + 1) % 4;
+                // (back on page 9, where the reads of the sub-channel expect it)
+                if matches!(self.poll_step, 2 | 3) {
+                    self.page(9)?;
+                }
             }
         } else if !data.is_empty() {
             self.mcu_delivered = true;
@@ -1234,6 +1379,69 @@ impl Dtr100 {
             self.use_chip_audio()?;
         }
         Ok(data)
+    }
+
+    /// The RF level (dBm × 10) as RAON's own T-DMB/DAB driver reckons it
+    /// from the gain its AGC gives the RF stages (page 0x0F): the LNA step
+    /// and RF gain (register 0x00) and the baseband gain (0x05). More gain
+    /// needed, a weaker signal.
+    fn rf_rssi(&mut self) -> Result<i32, String> {
+        self.page(0x0F)?;
+        let (rd00, gvbb) = (self.r1(0x00)? as i32, self.r1(0x05)? as i32);
+        let (lna, rfagc) = ((rd00 >> 4) & 3, rd00 & 0x0F);
+        // (per LNA step: dB per RF gain step, dB per baseband step, offset; all × 1000)
+        let (k_rf, k_bb, off) = match lna {
+            0 => (2750, 360, -12000),
+            1 => (2750, 360, -2000),
+            2 => (3000, 365, 3000),
+            _ => (3000, 500, 500),
+        };
+        Ok(-(rfagc * k_rf + gvbb * k_bb + off) / 100)
+    }
+
+    /// The chip's own SNR estimate (dB × 10): a 13-bit value (OFDM page,
+    /// 0x7E and 0x7F) that falls as the SNR rises. RAON's T-DMB driver reads
+    /// it on page 0x02 after a latch (0x82); this chip keeps its DAB OFDM on
+    /// page 0x06 (read here without the latch: page 0x02 held only zeros).
+    /// The curve is fitted to RAON's table of it (within 0.05 dB from 15 to
+    /// 159, 33 dB and more below, about 5.4 dB and less above).
+    fn chip_snr(&mut self) -> Result<Option<i32>, String> {
+        self.page(0x06)?;
+        let lo = self.r1(0x7E)? as u32;
+        let hi = self.r1(0x7F)? as u32;
+        let v = ((hi & 0x1F) << 8) | lo;
+        Ok(match v {
+            0 => None,
+            1..15 => Some(330),
+            15..160 => {
+                let l = (v as f64).log10();
+                Some((10.0 * (((2.2213 * l - 2.2359) * l - 38.6697) * l + 78.1689)).round() as i32)
+            }
+            _ => Some(54),
+        })
+    }
+
+    /// The transmitters the chip's own TII detection found, the strongest
+    /// first (main, sub). Page 9: 0x5B how many, 0x5D the main, 0x5C the sub
+    /// of the first and 0x5E of the second, under the same main. Found against
+    /// an RTL-SDR behind one splitter on five multiplexes (one code each on
+    /// three, two with one main on two, as the RTL-SDR heard them too); more
+    /// than two were never seen, so no more are read.
+    fn chip_tii(&mut self) -> Result<[Option<(u8, u8)>; 2], String> {
+        self.page(9)?;
+        let n = self.r1(0x5B)?;
+        let mut out = [None; 2];
+        if n == 0 {
+            return Ok(out);
+        }
+        let main = self.r1(0x5D)?;
+        for (i, slot) in out.iter_mut().enumerate().take(n.min(2) as usize) {
+            let sub = self.r1(0x5C + 2 * i as u8)?;
+            if main < 70 && sub < 24 {
+                *slot = Some((main, sub));
+            }
+        }
+        Ok(out)
     }
 
     /// The chip's CER from its bit counters (0 = perfect, 2000 = nothing);
@@ -1274,9 +1482,28 @@ impl Dtr100 {
     /// Reception from the last status poll (free to read); None before the first.
     pub fn signal(&self) -> Option<Signal> {
         let cer = if self.chip_audio { self.chip_sig } else { self.mcu_signal }?;
-        Some(Signal { bars: signal_bars(cer), none: cer >= SIGNAL_NONE, weak: cer >= SIGNAL_WEAK, cer })
+        Some(Signal {
+            bars: signal_bars(cer),
+            none: cer >= SIGNAL_NONE,
+            weak: cer >= SIGNAL_WEAK,
+            cer,
+            rssi: self.rssi,
+            snr: self.snr,
+            tii: self.tii,
+            polls: self.polls,
+        })
     }
 }
+
+/// dBm of the chip's RSSI (dBm × 10 by RAON's formula). The formula comes
+/// from RAON's driver for another chip of the family and reads 13.5 dB below
+/// MagicDAB's level of an RTL-SDR (R820T) behind one splitter on 8
+/// multiplexes from -55 to -82 dBm (slope 1.07, spread 1.8 dB): shifted onto
+/// that scale, both inputs show the same signal alike.
+pub fn rssi_dbm(rssi: i32) -> f32 {
+    rssi as f32 / 10.0 + RSSI_DBM_OFFSET
+}
+const RSSI_DBM_OFFSET: f32 = 13.5;
 
 /// Bars from the CER, after RAON's own antenna-level table.
 pub fn signal_bars(cer: u32) -> u8 {

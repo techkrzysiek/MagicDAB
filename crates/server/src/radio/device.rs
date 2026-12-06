@@ -480,6 +480,9 @@ impl Radio {
             let first = if self.scan.is_some() { self.clips.keys().next().copied() } else { keys.first().copied() };
             d.set_stream(first.and_then(|k| self.dongle_stream(k)));
         }
+        if single {
+            self.update_dongle_data();
+        }
         let set: HashSet<ServiceKey> = keys.into_iter().collect();
         if self.scan.is_some() {
             // no audio decoding while scanning, but for the stations recorded
@@ -582,7 +585,64 @@ impl Radio {
         let sub = self.ensemble.subchannels.get(&id)?;
         (sub.bitrate > 0).then_some(dtr100input::Stream { subch: id, bitrate: sub.bitrate, dabplus: c.is_dabplus() })
     }
+
+    /// The dongle streams the ensemble's SPI (logos, programme information)
+    /// next to the audio until its carousel came whole (10 minutes at most),
+    /// then not for a day: with it the chip has the smaller audio buffer.
+    pub(super) fn update_dongle_data(&mut self) {
+        let data = self.dongle_data();
+        if let Some(d) = self.dtr100.as_ref() {
+            d.set_data(data);
+        }
+    }
+
+    fn dongle_data(&mut self) -> Option<dtr100input::Stream> {
+        if !self.settings.spi || !self.dongle_active() || self.scan.is_some() {
+            return None;
+        }
+        let eid = self.ensemble.eid?;
+        if self.dongle_spi_done.get(&eid).is_some_and(|t| t.elapsed() < DONGLE_SPI_AGAIN) {
+            return None;
+        }
+        // the packet mode SPI component (up to 64 kbit/s) and its sub-channel
+        let spi = |c: &&magicdab_dab::ensemble::Component| c.tmid == 3 && c.user_apps.iter().any(|u| u.ua_type == 0x007);
+        let (sid, scid, sub) = self.ensemble.services.values().find_map(|s| {
+            s.components.iter().filter(spi).find_map(|c| {
+                let sub = self.ensemble.subchannels.get(&c.subch_id?).filter(|sub| (1..=64).contains(&sub.bitrate))?;
+                Some((s.sid, c.scid?, sub))
+            })
+        })?;
+        let stream = dtr100input::Stream { subch: sub.id, bitrate: sub.bitrate, dabplus: false };
+        // (the time counts while the dongle plays: SPI streams only next to audio)
+        if self.dtr100.as_ref().is_none_or(|d| d.status().subchannel.is_none()) {
+            return Some(stream);
+        }
+        let since = match self.dongle_spi {
+            Some((e, t)) if e == eid => t,
+            _ => {
+                self.dongle_spi = Some((eid, Instant::now()));
+                Instant::now()
+            }
+        };
+        let whole = self.data_progress.get(&(sid, scid)).is_some_and(|(_, p, _, _)| p.objects > 0 && p.objects_done == p.objects);
+        if whole || since.elapsed() >= DONGLE_SPI_MAX {
+            log::info!(
+                "DTR-100: SPI of {:04X} {} after {} s; next time in a day",
+                eid,
+                if whole { "complete" } else { "not complete, given up" },
+                since.elapsed().as_secs()
+            );
+            self.dongle_spi_done.insert(eid, Instant::now());
+            self.dongle_spi = None;
+            return None;
+        }
+        Some(stream)
+    }
 }
+
+/// How long the dongle collects an ensemble's SPI at most, and when again.
+const DONGLE_SPI_MAX: Duration = Duration::from_secs(600);
+const DONGLE_SPI_AGAIN: Duration = Duration::from_secs(24 * 3600);
 
 /// A tuner on USB is not closed for a channel from a stream (radio/device.rs):
 /// rtl_tcp is, its samples would cross the network for nothing.
