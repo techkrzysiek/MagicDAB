@@ -566,7 +566,7 @@ export const hr = {
   background_pad: "Dekodiraj DLS i slike svih usluga u pozadini",
   set_background_pad_hint: "Stalno dekodira cijeli multipleks.",
   sensitive_demod: "Osjetljiviji demodulator (eksperimentalno)",
-  set_sensitive_demod_hint: "Uči odstupanje takta tunera iz podataka, svaki nosilac važe njegovim vlastitim šumom i točno računa meke bitove: oko 0,3 do 0,5 dB bolje uz slab signal, uz oko petinu više rada procesora.",
+  set_sensitive_demod_hint: "Bolje se snalazi sa slabim signalom, obično za 0,3 do 0,5 dB, uz otprilike petinu veće opterećenje procesora.",
   set_usb_reset: "Resetiraj zaglavljeni stick preko USB-a",
   set_usb_reset_hint: "Kad stick prima postavke, ali ni nakon ponovnog otvaranja ne šalje uzorke (jeftini nakon nekoliko sati), resetira se preko USB-a, kao da je izvađen i ponovno utaknut. Samo Linux.",
   epg_empty: "Još nisu primljene informacije o programu (SPI EPG).",

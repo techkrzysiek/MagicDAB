@@ -566,7 +566,7 @@ export const es = {
   background_pad: "Decodificar DLS e imágenes de todos los servicios en segundo plano",
   set_background_pad_hint: "Decodifica todo el múltiplex todo el tiempo.",
   sensitive_demod: "Demodulador más sensible (experimental)",
-  set_sensitive_demod_hint: "Aprende la deriva del reloj del sintonizador a partir de los datos, pondera cada portadora por su propio ruido y calcula los bits blandos con exactitud: unos 0,3 a 0,5 dB mejor con señal débil, a cambio de alrededor de una quinta parte más de carga del procesador.",
+  set_sensitive_demod_hint: "Se defiende mejor con señales débiles, normalmente de 0,3 a 0,5 dB, a cambio de alrededor de una quinta parte más de carga del procesador.",
   set_usb_reset: "Reiniciar por USB un dongle bloqueado",
   set_usb_reset_hint: "Cuando el dongle acepta los ajustes pero no envía muestras ni tras reabrirlo (los baratos tras horas), se reinicia por USB, como si se desconectara y conectara. Solo Linux.",
   epg_empty: "Aún no se ha recibido información de programas (SPI EPG).",

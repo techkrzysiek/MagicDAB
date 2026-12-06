@@ -1193,3 +1193,5 @@ export const ga = {
   tii_show_plot: "Taispeáin léaráid TII",
   svc_split_hint: "Tarraing chun an leithead a athrú, déchliceáil chun é a athshocrú",
 }
+  sensitive_demod: "Dímhodhnóir níos íogaire (turgnamhach)",
+  set_sensitive_demod_hint: "Láimhseálann sé comharthaí laga níos fearr, de ghnáth 0.3 go 0.5 dB, ar chostas thart ar an gcúigiú cuid níos mó oibre don phróiseálaí.",

@@ -566,7 +566,7 @@ export const cs = {
   background_pad: "Dekódovat DLS a obrázky všech služeb na pozadí",
   set_background_pad_hint: "Dekóduje celý multiplex pořád.",
   sensitive_demod: "Citlivější demodulátor (experimentální)",
-  set_sensitive_demod_hint: "Učí se odchylku hodin tuneru z dat, váží každou nosnou jejím vlastním šumem a počítá měkké bity přesně: asi o 0,3 až 0,5 dB lépe při slabém signálu, za cenu asi o pětinu větší zátěže procesoru.",
+  set_sensitive_demod_hint: "Lépe si poradí se slabým signálem, obvykle o 0,3 až 0,5 dB, za cenu asi o pětinu vyššího zatížení procesoru.",
   set_usb_reset: "Resetovat zaseknutý klíč přes USB",
   set_usb_reset_hint: "Když klíč přijímá nastavení, ale ani po novém otevření neposílá vzorky (levné klíče po hodinách), program ho resetuje přes USB, jako by byl odpojen a znovu připojen. Jen Linux.",
   epg_empty: "Zatím nepřišly žádné informace o pořadech (SPI EPG).",

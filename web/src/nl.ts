@@ -566,7 +566,7 @@ export const nl = {
   background_pad: "DLS en slides van alle diensten op de achtergrond decoderen",
   set_background_pad_hint: "Decodeert voortdurend de hele multiplex.",
   sensitive_demod: "Gevoeliger demodulator (experimenteel)",
-  set_sensitive_demod_hint: "Leert de klokafwijking van de tuner uit de data, weegt elke draaggolf met zijn eigen ruis en berekent de soft bits exact: ongeveer 0,3 tot 0,5 dB beter bij een zwak signaal, voor ongeveer een vijfde meer processorbelasting.",
+  set_sensitive_demod_hint: "Gaat beter om met zwakke signalen, meestal 0,3 tot 0,5 dB, ten koste van ongeveer een vijfde meer processorbelasting.",
   set_usb_reset: "Vastgelopen stick via USB resetten",
   set_usb_reset_hint: "Als de stick instellingen aanneemt maar ook na opnieuw openen geen samples levert (goedkope sticks na uren), wordt hij via USB gereset, alsof hij eruit en weer in werd gestoken. Alleen Linux.",
   epg_empty: "Nog geen programma-informatie ontvangen (SPI EPG).",

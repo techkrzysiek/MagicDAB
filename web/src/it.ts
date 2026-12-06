@@ -566,7 +566,7 @@ export const it = {
   background_pad: "Decodifica DLS e immagini di tutti i servizi in background",
   set_background_pad_hint: "Decodifica tutto il multiplex di continuo.",
   sensitive_demod: "Demodulatore più sensibile (sperimentale)",
-  set_sensitive_demod_hint: "Impara la deriva del clock del sintonizzatore dai dati, pesa ogni portante con il proprio rumore e calcola esattamente i bit soft: circa da 0,3 a 0,5 dB meglio con segnale debole, al costo di circa un quinto di lavoro in più per il processore.",
+  set_sensitive_demod_hint: "Gestisce meglio i segnali deboli, di solito da 0,3 a 0,5 dB, al costo di circa un quinto di carico in più sul processore.",
   set_usb_reset: "Reimposta via USB una chiavetta bloccata",
   set_usb_reset_hint: "Quando la chiavetta accetta le impostazioni ma non invia campioni nemmeno dopo la riapertura (le chiavette economiche dopo ore), viene reimpostata via USB, come scollegata e ricollegata. Solo Linux.",
   epg_empty: "Nessuna informazione sui programmi ricevuta finora (SPI EPG).",
