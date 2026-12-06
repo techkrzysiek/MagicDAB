@@ -83,6 +83,8 @@ export default function TiiView() {
   // (to half a dB: the map is not redrawn at every small change)
   const snr = useStore((s) => (s.signal && s.signal.synced ? Math.round(s.signal.snr * 2) / 2 : null))
   const pairs = useStore((s) => s.tiiPairs)
+  // (the DTR-100 gives the codes its chip found, no carriers to plot)
+  const dongle = useStore((s) => s.signal?.input === 'dongle')
   const ens = useStore((s) => s.ensemble)
   const hello = useStore((s) => s.hello)
   const mapDiv = useRef<HTMLDivElement>(null)
@@ -296,7 +298,7 @@ export default function TiiView() {
       <X size={14} />
     </button>
   )
-  const shown = (k: 'table' | 'details' | 'plot') => !panels[k]
+  const shown = (k: 'table' | 'details' | 'plot') => !panels[k] && !(k === 'plot' && dongle)
 
   return (
     <>
@@ -304,7 +306,7 @@ export default function TiiView() {
       <div className="tii-view" ref={viewDiv}>
         <div className="tii-map" ref={mapDiv} />
         {(noDb || !hello?.location) && <div className="tii-msg">{noDb ? t('tii_no_db') : t('tii_no_location')}</div>}
-        {(!shown('table') || !shown('details') || !shown('plot')) && (
+        {(!shown('table') || !shown('details') || (!shown('plot') && !dongle)) && (
           <div className="tii-chips">
             {!shown('table') && (
               <button className="chip" onClick={() => toggle('table')} title={t('tii_show_table')}>
@@ -316,7 +318,7 @@ export default function TiiView() {
                 <Eye size={13} /> {t('ensemble')}
               </button>
             )}
-            {!shown('plot') && (
+            {!shown('plot') && !dongle && (
               <button className="chip tii-chip-plot" onClick={() => toggle('plot')} title={t('tii_show_plot')}>
                 <Eye size={13} /> {t('tii')}
               </button>

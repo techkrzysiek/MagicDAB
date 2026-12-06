@@ -237,6 +237,9 @@ export default function SignalView() {
   const data = useStore((s) => (s.selected ? s.services[s.selected.sid] : undefined))
   const rates = useRates(data?.stats)
   const receiver = receiverRows(t, state)
+  // the DTR-100 demodulates itself: no samples here, so no spectrum, constellation,
+  // impulse response, frequency offset or error counts before its decoder
+  const dongle = signal?.input === 'dongle'
 
   // smooth the spectra a little
   if (spectrum && (!avg.current || avg.current.length !== spectrum.spectrum.length)) {
@@ -559,7 +562,10 @@ export default function SignalView() {
       g.strokeRect(left, top, pw, ph)
       g.fillStyle = TEXT
       g.fillText(`-${window} s`, left, h - 8 * dpr)
-      g.fillText(t('live'), left + pw - 24 * dpr, h - 8 * dpr)
+      // (to the plot's right edge, whatever the word's length: "Na żywo" was cut)
+      g.textAlign = 'right'
+      g.fillText(t('live'), left + pw, h - 8 * dpr)
+      g.textAlign = 'left'
     },
     [history, t],
   )
@@ -567,11 +573,12 @@ export default function SignalView() {
   return (
     <>
       <ViewHeader />
-      <div className="signal-view">
+      <div className={'signal-view' + (dongle ? ' dongle' : '')}>
         <div className="signal-controls">
           <ChannelRow />
           <GainBar />
         </div>
+        {!dongle && (
         <div className="signal-top">
           <canvas ref={specRef} />
           <div className="plot-legend">
@@ -586,6 +593,7 @@ export default function SignalView() {
             </label>
           </div>
         </div>
+        )}
         <div className="signal-bottom">
           <div className="snrplot">
             <canvas ref={snrRef} />
@@ -595,6 +603,15 @@ export default function SignalView() {
             {signal?.synced ? `${signal.snr.toFixed(1)} dB` : ''}
           </div>
         </div>
+        {dongle ? (
+          receiver.length > 0 && (
+            <div className="signal-extra">
+              <div className="card signal-card">
+                <Kv title={t('receiver')} rows={receiver} />
+              </div>
+            </div>
+          )
+        ) : (
         <div className="signal-extra">
           <div className="card signal-card">
             <div className="card-title">
@@ -670,16 +687,19 @@ export default function SignalView() {
             {receiver.length > 0 && <Kv title={t('receiver')} rows={receiver} />}
           </div>
         </div>
+        )}
       </div>
       <div className="signal-info">
         <span>
           <span className="k">{t('rf_level')}</span>
           {signal?.rfLevel !== null && signal?.rfLevel !== undefined ? `${signal.rfLevel.toFixed(1)} dBm` : ''}
         </span>
-        <span>
-          <span className="k">{t('agc_gain')}</span>
-          {signal?.gain !== null && signal?.gain !== undefined ? `${signal.gain.toFixed(1)} dB` : ''}
-        </span>
+        {!dongle && (
+          <span>
+            <span className="k">{t('agc_gain')}</span>
+            {signal?.gain !== null && signal?.gain !== undefined ? `${signal.gain.toFixed(1)} dB` : ''}
+          </span>
+        )}
         <span style={{ flex: 1 }} />
         {signal?.duration ? (
           <span>
@@ -691,10 +711,12 @@ export default function SignalView() {
           <span className="k">{t('frequency')}</span>
           {state ? `${state.frequency} kHz` : ''}
         </span>
-        <span>
-          <span className="k">{t('freq_offset')}</span>
-          {signal?.synced ? `${signal.freqOffset.toFixed(1)} Hz` : ''}
-        </span>
+        {!dongle && (
+          <span>
+            <span className="k">{t('freq_offset')}</span>
+            {signal?.synced ? `${signal.freqOffset.toFixed(1)} Hz` : ''}
+          </span>
+        )}
       </div>
     </>
   )

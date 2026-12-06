@@ -2718,6 +2718,12 @@ table.table {
   border-top: 4px solid var(--bg);
 }
 
+/* the DTR-100: no spectrum above, the SNR keeps its usual height */
+.signal-view.dongle .signal-bottom {
+  flex: none;
+  height: 260px;
+}
+
 /* constellation, impulse response with the SFN paths, error correction */
 .signal-extra {
   flex: none;
