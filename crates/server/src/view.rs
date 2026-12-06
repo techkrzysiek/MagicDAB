@@ -77,6 +77,8 @@ fn freq_list(khz: &[u32], dab: bool) -> Vec<Value> {
 fn linking(ens: &Ensemble, sid: u32) -> Value {
     let mut links = Vec::new();
     let mut fm_ids: Vec<u32> = vec![sid & 0xFFFF];
+    // (AM/FM services without RDS: their id is a code of the broadcaster's)
+    let mut am_fm_ids: Vec<u32> = Vec::new();
     let mut dab_sids: Vec<u32> = Vec::new();
     for set in ens.linkage.iter().filter(|l| l.key_sid == Some(sid) || l.ids.iter().any(|i| i.kind == 0 && i.id == sid)) {
         // the key service is kept apart from the ids: it is a DAB link of the others
@@ -94,6 +96,7 @@ fn linking(ens: &Ensemble, sid: u32) -> Value {
             match id.kind {
                 0 => dab_sids.push(id.id),
                 1 => fm_ids.push(id.id),
+                2 => am_fm_ids.push(id.id),
                 _ => {}
             }
             links.push(json!({
@@ -111,11 +114,18 @@ fn linking(ens: &Ensemble, sid: u32) -> Value {
     }
     fm_ids.sort();
     fm_ids.dedup();
+    am_fm_ids.retain(|i| !fm_ids.contains(i));
+    am_fm_ids.sort();
+    am_fm_ids.dedup();
     let mut frequencies = Vec::new();
-    for pi in &fm_ids {
-        let f = frequencies_for(&ens.frequency_info, *pi, &[8, 9]);
-        if !f.is_empty() {
-            frequencies.push(json!({"kind": "FM", "ref": hex16(*pi), "frequencies": freq_list(&f, false)}));
+    // FM and AM frequencies (FIG 0/21) of the linked ids: an AM/FM link
+    // (e.g. a national network on medium wave) names its AM frequencies there
+    for id in fm_ids.iter().chain(&am_fm_ids) {
+        for (kind, rms) in [("FM", &[8u8, 9][..]), ("AM", &[10, 12][..])] {
+            let f = frequencies_for(&ens.frequency_info, *id, rms);
+            if !f.is_empty() {
+                frequencies.push(json!({"kind": kind, "ref": hex16(*id), "frequencies": freq_list(&f, false)}));
+            }
         }
     }
     // other ensembles carrying this service or a linked DAB service (FIG 0/24) and their frequencies
@@ -352,4 +362,41 @@ pub fn ensemble(ens: &Ensemble, labels: &LongLabels, channel: Option<&str>, freq
         "oeServices": oe,
         "announcements": announcements,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use magicdab_dab::ensemble::{FrequencyEntry, LinkageSet};
+
+    #[test]
+    fn an_am_fm_link_shows_its_am_frequencies() {
+        // a national network: DAB SId, a hard link to its AM/FM code and the
+        // medium wave frequencies of that code (FIG 0/21, R&M 10)
+        let mut ens = Ensemble::default();
+        ens.linkage.push(LinkageSet {
+            lsn: 9,
+            active: true,
+            hard: true,
+            international: false,
+            oe: false,
+            key_sid: Some(0xC225),
+            ids: vec![LinkedId { kind: 2, ecc: None, id: 0xC205 }],
+        });
+        let khz = |k| FrequencyEntry { khz: k, adjacent: None, mode: None };
+        ens.frequency_info.push(FrequencyInfo {
+            region_id: 0,
+            oe: false,
+            id: 0xC205,
+            rm: 10,
+            continuity: false,
+            frequencies: vec![khz(693), khz(909), khz(990)],
+        });
+        let v = linking(&ens, 0xC225);
+        assert_eq!(v["links"][0]["kind"], "AM/FM");
+        let f = &v["frequencies"][0];
+        assert_eq!((f["kind"].as_str(), f["ref"].as_str()), (Some("AM"), Some("C205")));
+        let list: Vec<u64> = f["frequencies"].as_array().unwrap().iter().map(|x| x["khz"].as_u64().unwrap()).collect();
+        assert_eq!(list, [693, 909, 990]);
+    }
 }
