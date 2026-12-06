@@ -34,6 +34,13 @@ const MAX_DECODED: f32 = 8.0;
 /// tenth of what the whistle has up there.
 const WHISTLE_PEAK: f32 = 0.5;
 
+/// How soon after a lost unit (in units) a whistling one is taken for a
+/// corrupted one: the whistle is the SBR out of step after a bad unit. Clean
+/// programme of some stations looks the same to the test (loud HE-AAC v2 at
+/// 32 kbit/s, on a multiplex received without a single error): it was cut
+/// out every minute or two.
+const WHISTLE_AFTER_LOSS: u32 = 12;
+
 /// The levels (from, to) of the copies that conceal lost access units in a
 /// row (AudioDecoder::conceal); silence after the last.
 const CONCEAL_STEPS: [(f32, f32); 3] = [(1.0, 0.7), (0.7, 0.4), (0.4, 0.0)];
@@ -216,6 +223,8 @@ pub struct AudioDecoder {
     last_rate: u32,
     lost_run: u32,
     conceal_tail: Vec<f32>,
+    /// Units decoded since the last one lost (WHISTLE_AFTER_LOSS).
+    since_lost: u32,
     /// Emit the original encoded audio (for recording).
     pub record: bool,
     /// Only PAD (DLS, slideshow) is decoded, no audio (background decoding).
@@ -267,6 +276,7 @@ impl AudioDecoder {
             last_rate: 0,
             lost_run: 0,
             conceal_tail: Vec::new(),
+            since_lost: u32::MAX,
             record: false,
             pad_only: false,
         };
@@ -554,9 +564,13 @@ impl AudioDecoder {
                 if *format != Some(fmt) || aac.is_none() {
                     match AacDecoder::new(&fmt.audio_specific_config()) {
                         Ok(d) => {
+                            // (a new decoder of the same format: nothing for
+                            // the listeners' players to start again)
+                            if *format != Some(fmt) {
+                                new_format = Some(fmt);
+                            }
                             *aac = Some(d);
                             *format = Some(fmt);
-                            new_format = Some(fmt);
                             self.mute_frames = 2;
                         }
                         Err(e) => {
@@ -575,6 +589,7 @@ impl AudioDecoder {
             if !ok {
                 // Concealed for the access unit's duration: a continuous timeline
                 // keeps the players from running dry and re-buffering.
+                self.since_lost = 0;
                 self.conceal(fmt.sample_rate(), samples, out);
                 continue;
             }
@@ -603,9 +618,11 @@ impl AudioDecoder {
                     // a bad one, not played as a bang
                     let unit = &self.pcm[before.min(self.pcm.len())..];
                     let peak = unit.iter().fold(0f32, |m, &v| m.max(v.abs()));
-                    if peak > MAX_DECODED || (peak > WHISTLE_PEAK && whistle(unit, info.channels as usize)) {
+                    let after_loss = self.since_lost < WHISTLE_AFTER_LOSS;
+                    if peak > MAX_DECODED || (peak > WHISTLE_PEAK && after_loss && whistle(unit, info.channels as usize)) {
                         self.pcm.truncate(before);
                         self.stats.decode_errors += 1;
+                        self.since_lost = 0;
                         log::debug!("AAC: a unit decoded to {:+.1} dBFS, concealed", 20.0 * peak.log10());
                         self.conceal(fmt.sample_rate(), samples, out);
                         // the decoder's state is off for the next units too (they
@@ -617,6 +634,7 @@ impl AudioDecoder {
                         self.fade_in = true;
                         continue;
                     }
+                    self.since_lost = self.since_lost.saturating_add(1);
                     if info.channels > 0 && !self.pcm.is_empty() {
                         self.lost_run = 0;
                         self.emit_pcm(info.sample_rate, info.channels, out);
@@ -624,6 +642,7 @@ impl AudioDecoder {
                 }
                 Some(Err(e)) => {
                     self.stats.decode_errors += 1;
+                    self.since_lost = 0;
                     self.pcm.clear();
                     log::debug!("AAC decode error: {e}");
                     self.conceal(fmt.sample_rate(), samples, out);
