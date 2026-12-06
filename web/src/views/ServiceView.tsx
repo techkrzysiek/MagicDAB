@@ -10,7 +10,7 @@ import { startRecording, stopRecording } from '../audio/recorder'
 import { player } from '../audio/player'
 import { pageCodec } from '../audio/speaker'
 import { useEffect, useRef } from 'react'
-import { audioCoding, channelOrder, ensembleEntry, ensembleLabel, fullSid, hex, mhz, fmMhz, ageShort, whenShort, componentLabel, dlsKey, findService, playingService, secondaries, ANNOUNCEMENT_TYPES, announcementsFor, announcementSource } from '../util'
+import { ageShort, ANNOUNCEMENT_TYPES, announcementsFor, announcementSource, audioCoding, channelOrder, componentLabel, dateTime, dlsKey, ensembleEntry, ensembleLabel, findService, fmMhz, fullSid, hex, mhz, playingService, secondaries, whenShort } from '../util'
 import type { Announcement } from '../util'
 import { announcementBack, goBack, listenToAnnouncement } from '../announcements'
 import type { Service, Linking, LinkInfo, EnsembleEntry } from '../types'
@@ -275,7 +275,7 @@ function MuxSignal({ snr, lastSeen }: { snr: number; lastSeen: number }) {
   const fresh = age < 6 * 3600
   const lvl = snr >= 10 ? 3 : snr >= 6 ? 2 : snr > 0 ? 1 : 0
   return (
-    <span className={'mux-signal' + (fresh ? '' : ' stale')} title={`${t('last_scan')}: ${new Date(lastSeen * 1000).toLocaleString()}`}>
+    <span className={'mux-signal' + (fresh ? '' : ' stale')} title={`${t('last_scan')}: ${dateTime(lastSeen)}`}>
       {fresh && snr > 0 && (
         <>
           <SignalBars level={lvl} synced />

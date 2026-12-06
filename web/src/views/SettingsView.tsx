@@ -14,7 +14,7 @@ import { LocationMap, parseLocation } from '../components/SetupWizard'
 import AccessSettings from './AccessSettings'
 import ApiSettings from './ApiSettings'
 import GpsSettings from './GpsSettings'
-import { pageUrl } from '../util'
+import { dateTime, pageUrl, setUtcTimes, utcTimes } from '../util'
 
 /** Stable fallback for store selectors (a new [] each time loops with zustand 5). */
 const EMPTY: never[] = []
@@ -80,6 +80,7 @@ function General() {
   const hasBackground = useStore((s) => !!s.hello?.backgroundImage)
   const showBackground = useStore((s) => s.showBackground)
   const useRadioDns = useStore((s) => s.useRadioDns)
+  const [utc, setUtc] = useState(utcTimes)
   const [buffer, setBuffer] = useState<number>(() => {
     try {
       return JSON.parse(localStorage.getItem('magicdab.buffer') ?? String(defaultBuffer()))
@@ -124,6 +125,15 @@ function General() {
             onChange={(v) => {
               set({ theme: v })
               save('theme', v)
+            }}
+          />
+        </Row>
+        <Row label={t('times_utc')} hint={t('times_utc_hint')}>
+          <Toggle
+            checked={utc}
+            onChange={(v) => {
+              setUtc(v)
+              setUtcTimes(v)
             }}
           />
         </Row>
@@ -448,7 +458,7 @@ function MapStatus({ s }: { s?: ServerMapStatus }) {
   const t = useT()
   // (registered, but the map has not verified the address yet)
   const state = s?.state === 'listed' && s.visible === false ? 'unverified' : s?.state || 'off'
-  const time = (unix: number) => new Date(unix * 1000).toLocaleString()
+  const time = (unix: number) => dateTime(unix)
   const head =
     state === 'unavailable' && s?.problem
       ? `${t('map_state_unavailable')}: ${t('map_problem_' + s.problem)}`

@@ -855,6 +855,8 @@ export const hr = {
   background_invalid: "Neispravna pozadinska slika: adresa http(s):// ili učitana slika",
   bg_show: "Pozadinska slika poslužitelja",
   bg_show_hint: "Postavlja administrator; isključivanje vrijedi samo za ovaj preglednik.",
+  times_utc: "Vremena u UTC-u",
+  times_utc_hint: "DX skener, snimke, zapisnici i popisi prikazuju UTC umjesto vremena ovog računala. Vrijedi samo za ovaj preglednik.",
   setup_title: "Postavljanje MagicDAB-a",
   setup_open: "Otvori čarobnjak za postavljanje",
   setup_open_help: "Ponovno koraci prvog pokretanja: ime, položaj, ulaz, lozinka, tunel.",

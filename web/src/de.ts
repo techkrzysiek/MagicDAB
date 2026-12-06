@@ -841,6 +841,8 @@ export const de = {
   background_invalid: "Ungültiges Hintergrundbild: erforderlich ist eine http(s)://-Adresse oder ein hochgeladenes Bild",
   bg_show: "Server-Hintergrundbild",
   bg_show_hint: "Vom Administrator festgelegt; das Ausschalten gilt nur für diesen Browser.",
+  times_utc: "Zeiten in UTC",
+  times_utc_hint: "DX-Scanner, Aufnahmen, Protokolle und Listen zeigen UTC statt der Zeit dieses Computers. Gilt nur für diesen Browser.",
   setup_title: "MagicDAB-Einrichtung",
   setup_open: "Einrichtungsassistent öffnen",
   setup_open_help: "Die Schritte der Ersteinrichtung erneut durchlaufen: Name, Standort, Eingang, Passwort und Tunnel.",

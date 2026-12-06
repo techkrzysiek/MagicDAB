@@ -855,6 +855,8 @@ export const es = {
   background_invalid: "Imagen de fondo no válida: una dirección http(s):// o una imagen subida",
   bg_show: "Imagen de fondo del servidor",
   bg_show_hint: "La pone el administrador; desactivarla solo afecta a este navegador.",
+  times_utc: "Horas en UTC",
+  times_utc_hint: "El escáner DX, las grabaciones, los registros y las listas muestran la hora UTC en lugar de la de este ordenador. Solo se aplica a este navegador.",
   setup_title: "Configuración de MagicDAB",
   setup_open: "Abrir el asistente de configuración",
   setup_open_help: "Los pasos del primer inicio otra vez: nombre, ubicación, entrada, contraseña, túnel.",

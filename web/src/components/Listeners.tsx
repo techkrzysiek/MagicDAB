@@ -5,15 +5,13 @@ import { useT } from '../i18n'
 import { send } from '../ws'
 import { banAddress, kickAddress } from '../actions'
 import type { Listener } from '../types'
-
-const pad = (n: number) => n.toString().padStart(2, '0')
+import { whenShort } from '../util'
 
 /** "14:05 (2 h 10 min)": when a listener came and how long ago. */
 function since(secs: number) {
-  const d = new Date(Date.now() - secs * 1000)
   const h = Math.floor(secs / 3600)
   const m = Math.floor((secs % 3600) / 60)
-  return `${pad(d.getHours())}:${pad(d.getMinutes())} (${h ? `${h} h ${m} min` : `${m} min`})`
+  return `${whenShort(Date.now() / 1000 - secs)} (${h ? `${h} h ${m} min` : `${m} min`})`
 }
 
 /** The connected listeners for admins, refreshed while shown: kick or ban one. */

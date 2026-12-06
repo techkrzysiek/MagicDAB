@@ -855,6 +855,8 @@ export const nl = {
   background_invalid: "Ongeldige achtergrondafbeelding: een http(s)://-adres of een geüploade afbeelding",
   bg_show: "Achtergrondafbeelding van de server",
   bg_show_hint: "Ingesteld door de beheerder; uitschakelen geldt alleen voor deze browser.",
+  times_utc: "Tijden in UTC",
+  times_utc_hint: "DX-scanner, opnames, logboeken en lijsten tonen UTC in plaats van de tijd van deze computer. Geldt alleen voor deze browser.",
   setup_title: "MagicDAB instellen",
   setup_open: "De installatiewizard openen",
   setup_open_help: "De stappen van de eerste start opnieuw doornemen: naam, locatie, invoer, wachtwoord, tunnel.",

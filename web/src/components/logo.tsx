@@ -5,6 +5,7 @@ import type { Store } from '../store'
 import { useT } from '../i18n'
 import { requestLogo } from '../ws'
 import type { LogoVariant } from '../types'
+import { dateTime } from '../util'
 
 /** Pick the best logo variant for a target display size. */
 export function pickLogo(variants: LogoVariant[] | undefined, size: number): LogoVariant | undefined {
@@ -120,7 +121,7 @@ export function LogoDialog() {
               <div className="hint">
                 {(v.size / 1024).toFixed(1)} kB, <span className={'src-tag ' + (v.source === 'SPI' ? 'air' : 'net')}>{v.source === 'SPI' ? 'SPI (DAB)' : 'RadioDNS'}</span>
               </div>
-              <div className="hint">{new Date(v.received * 1000).toLocaleString()}</div>
+              <div className="hint">{dateTime(v.received)}</div>
               <div className="hint" style={{ wordBreak: 'break-all' }}>{v.url}</div>
               {offSpec(v) && (
                 <div className="logo-warn" title={t('logo_off_spec_hint').replace('{size}', `${v.width}×${v.height}`)}>

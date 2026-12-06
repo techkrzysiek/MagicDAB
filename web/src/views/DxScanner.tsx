@@ -3,7 +3,7 @@ import L from 'leaflet'
 import { useStore, useChannelAllowed, fixedChannelOf, load, save } from '../store'
 import { useT } from '../i18n'
 import { send } from '../ws'
-import { channelOrder, downloadText, kw, mhz } from '../util'
+import { channelOrder, clockTime, downloadText, kw, mhz, utcMark } from '../util'
 import { Flag, esc, useDismiss } from '../components/common'
 import type { DxResult } from '../types'
 
@@ -295,7 +295,7 @@ export default function DxScanner() {
               <tr>
                 {(
                   [
-                    ['time', t('time')],
+                    ['time', t('time') + utcMark()],
                     ['channel', t('channel')],
                     ['frequency', t('frequency')],
                     ['ueid', 'UEID'],
@@ -330,7 +330,7 @@ export default function DxScanner() {
                       setMenu({ x: e.clientX, y: e.clientY, i })
                     }}
                   >
-                    <td>{new Date(r.time * 1000).toLocaleTimeString()}</td>
+                    <td>{clockTime(r.time, false)}</td>
                     <td>{r.channel}</td>
                     <td>{mhz(r.frequency)}</td>
                     <td>

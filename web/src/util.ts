@@ -230,12 +230,61 @@ export function ageShort(ts: number, lang: string) {
   return `${Math.round(s / 86400)} d`
 }
 
+let utc: boolean | null = null
+
+/** Times in UTC instead of this computer's (Settings, kept by this browser). */
+export function utcTimes(): boolean {
+  if (utc === null) {
+    try {
+      utc = localStorage.getItem('magicdab.utcTimes') === 'true'
+    } catch {
+      utc = false
+    }
+  }
+  return utc
+}
+
+export function setUtcTimes(v: boolean) {
+  utc = v
+  try {
+    localStorage.setItem('magicdab.utcTimes', JSON.stringify(v))
+  } catch {
+    /* not kept */
+  }
+}
+
+const pad2 = (n: number) => n.toString().padStart(2, '0')
+
+/** The fields of a unix timestamp, in UTC or this computer's time. */
+function parts(ts: number) {
+  const d = new Date(ts * 1000)
+  return utcTimes()
+    ? { y: d.getUTCFullYear(), mo: d.getUTCMonth() + 1, d: d.getUTCDate(), h: d.getUTCHours(), mi: d.getUTCMinutes(), s: d.getUTCSeconds() }
+    : { y: d.getFullYear(), mo: d.getMonth() + 1, d: d.getDate(), h: d.getHours(), mi: d.getMinutes(), s: d.getSeconds() }
+}
+
+/** " UTC" after a time shown in UTC. */
+export function utcMark(): string {
+  return utcTimes() ? ' UTC' : ''
+}
+
+/** Clock time of a unix timestamp (14:05:09; `mark`: " UTC" after it in UTC). */
+export function clockTime(ts: number, mark = true): string {
+  const p = parts(ts)
+  return `${pad2(p.h)}:${pad2(p.mi)}:${pad2(p.s)}${mark ? utcMark() : ''}`
+}
+
+/** Date and time of a unix timestamp (06.12.2026 14:05:09). */
+export function dateTime(ts: number): string {
+  const p = parts(ts)
+  return `${pad2(p.d)}.${pad2(p.mo)}.${p.y} ${pad2(p.h)}:${pad2(p.mi)}:${pad2(p.s)}${utcMark()}`
+}
+
 /** Time of a unix timestamp, with the date when it is not today. */
 export function whenShort(ts: number) {
-  const d = new Date(ts * 1000)
-  const pad = (n: number) => n.toString().padStart(2, '0')
-  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`
-  const today = new Date()
-  if (d.toDateString() === today.toDateString()) return time
-  return `${pad(d.getDate())}.${pad(d.getMonth() + 1)} ${time}`
+  const p = parts(ts)
+  const now = parts(Date.now() / 1000)
+  const time = `${pad2(p.h)}:${pad2(p.mi)}${utcMark()}`
+  if (p.y === now.y && p.mo === now.mo && p.d === now.d) return time
+  return `${pad2(p.d)}.${pad2(p.mo)} ${time}`
 }

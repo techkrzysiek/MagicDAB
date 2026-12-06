@@ -855,6 +855,8 @@ export const sv = {
   background_invalid: "Ogiltig bakgrundsbild: en http(s)://-adress eller en uppladdad bild",
   bg_show: "Serverns bakgrundsbild",
   bg_show_hint: "Satt av administratören; att stänga av den gäller bara den här webbläsaren.",
+  times_utc: "Tider i UTC",
+  times_utc_hint: "DX-skanner, inspelningar, loggar och listor visar UTC i stället för den här datorns tid. Gäller bara den här webbläsaren.",
   setup_title: "Inställning av MagicDAB",
   setup_open: "Öppna installationsguiden",
   setup_open_help: "Stegen från första starten igen: namn, position, ingång, lösenord, tunnel.",

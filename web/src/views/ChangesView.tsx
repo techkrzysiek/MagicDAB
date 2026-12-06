@@ -3,7 +3,7 @@ import { useStore } from '../store'
 import { useT } from '../i18n'
 import { saveSettings, startAudio } from '../actions'
 import { send } from '../ws'
-import { kw } from '../util'
+import { dateTime, kw } from '../util'
 import { genreLabel } from '../genres'
 import type { Change, ChangeReport } from '../types'
 
@@ -108,7 +108,7 @@ export default function ChangesView() {
       {log.map((ev, i) => (
         <div key={i} className="change-ev">
           <div className="change-head">
-            <b>{ev.channel}</b> {ev.ensemble} <span className="hint">({ev.eid}), {new Date(ev.time * 1000).toLocaleString()}</span>
+            <b>{ev.channel}</b> {ev.ensemble} <span className="hint">({ev.eid}), {dateTime(ev.time)}</span>
             {admin && (
               <button className="icon-btn change-mute" title={t('chg_mute_mux')} aria-label={t('chg_mute_mux')} onClick={() => muteEnsemble(ev.eid, ev.ensemble)}>
                 <BellOff size={14} />

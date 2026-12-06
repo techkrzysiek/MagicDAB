@@ -1,7 +1,7 @@
 import { useEffect, type RefObject } from 'react'
 import { Heart } from 'lucide-react'
 import { useStore } from '../store'
-import { initials, playingService, serviceColor, whenShort } from '../util'
+import { dateTime, initials, playingService, serviceColor, whenShort } from '../util'
 import { useT } from '../i18n'
 import type { Service } from '../types'
 import { useLogoUrl } from './logo'
@@ -132,7 +132,7 @@ export function ViewHeader() {
 export function CacheTag({ time }: { time?: number }) {
   const t = useT()
   return (
-    <span className="chip cache-tag" title={time ? `${t('from_cache')}: ${new Date(time * 1000).toLocaleString()}` : t('from_cache')}>
+    <span className="chip cache-tag" title={time ? `${t('from_cache')}: ${dateTime(time)}` : t('from_cache')}>
       cache{time ? `, ${whenShort(time)}` : ''}
     </span>
   )

@@ -855,6 +855,8 @@ export const nb = {
   background_invalid: "Ugyldig bakgrunnsbilde: en http(s)://-adresse eller et opplastet bilde",
   bg_show: "Serverens bakgrunnsbilde",
   bg_show_hint: "Satt av administratoren; å slå det av gjelder bare denne nettleseren.",
+  times_utc: "Tider i UTC",
+  times_utc_hint: "DX-skanner, opptak, logger og lister viser UTC i stedet for tiden på denne datamaskinen. Gjelder bare denne nettleseren.",
   setup_title: "Oppsett av MagicDAB",
   setup_open: "Åpne oppsettveiviseren",
   setup_open_help: "Trinnene fra første oppstart på nytt: navn, posisjon, inngang, passord, tunnel.",

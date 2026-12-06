@@ -3,6 +3,7 @@ import { useStore } from '../store'
 import { useT } from '../i18n'
 import { ViewHeader } from '../components/common'
 import type { StatsPoint, StatsReceiver } from '../types'
+import { clockTime } from '../util'
 
 type Tab = 'overview' | 'advanced'
 
@@ -103,7 +104,7 @@ function Chart({ title, points, max, format }: { title: string; points: [number,
     })
     setHover(best)
   }
-  const time = (s: number) => new Date(s * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  const time = (s: number) => clockTime(s)
   return (
     <figure className="stats-chart">
       <figcaption>{title}</figcaption>

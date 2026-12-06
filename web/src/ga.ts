@@ -846,6 +846,8 @@ export const ga = {
   background_invalid: "Íomhá chúlra neamhbhailí: seoladh http(s):// nó pictiúr uaslódáilte",
   bg_show: "Íomhá chúlra an fhreastalaí",
   bg_show_hint: "Socraithe ag an riarthóir; ní bhaineann é a mhúchadh ach leis an mbrabhsálaí seo.",
+  times_utc: "Amanna in UTC",
+  times_utc_hint: "Taispeánann an scanóir DX, na taifeadtaí, na logaí agus na liostaí UTC in ionad am an ríomhaire seo. Bíonn feidhm aige sa bhrabhsálaí seo amháin.",
   setup_title: "Socrú MagicDAB",
   setup_open: "Oscail an draoi socraithe",
   setup_open_help: "Céimeanna an chéad tosaithe arís: ainm, suíomh, ionchur, pasfhocal, tollán.",
@@ -1192,6 +1194,6 @@ export const ga = {
   tii_show_details: "Taispeáin sonraí an ilphléacs agus an tarchuradóra",
   tii_show_plot: "Taispeáin léaráid TII",
   svc_split_hint: "Tarraing chun an leithead a athrú, déchliceáil chun é a athshocrú",
-}
   sensitive_demod: "Dímhodhnóir níos íogaire (turgnamhach)",
   set_sensitive_demod_hint: "Láimhseálann sé comharthaí laga níos fearr, de ghnáth 0.3 go 0.5 dB, ar chostas thart ar an gcúigiú cuid níos mó oibre don phróiseálaí.",
+}

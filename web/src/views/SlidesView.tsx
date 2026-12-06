@@ -4,7 +4,7 @@ import { useStore, type GallerySlide } from '../store'
 import { useT } from '../i18n'
 import { ViewHeader, safeUrl } from '../components/common'
 import { send } from '../ws'
-import { playingService } from '../util'
+import { dateTime, playingService, whenShort } from '../util'
 
 /**
  * Slides of the station seen during this session: grouped by category when it
@@ -44,7 +44,7 @@ export default function SlidesView() {
   const tile = (s: GallerySlide) => (
     <button key={s.id} className="gallery-tile" onClick={() => setOpen(s)} title={s.contentName}>
       {urls[s.id] ? <img src={urls[s.id]} alt={s.contentName} loading="lazy" /> : <div className="gallery-wait" />}
-      <span className="hint">{new Date(s.received * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+      <span className="hint">{whenShort(s.received)}</span>
     </button>
   )
 
@@ -77,7 +77,7 @@ export default function SlidesView() {
             <div className="gallery-caption">
               {open.categoryTitle && <b>{open.categoryTitle.trim()}, </b>}
               <span>{open.contentName}</span>
-              <span className="hint">, {new Date(open.received * 1000).toLocaleString()}</span>
+              <span className="hint">, {dateTime(open.received)}</span>
               {safeUrl(open.clickThroughUrl) && (
                 <a href={safeUrl(open.clickThroughUrl)} target="_blank" rel="noreferrer" className="gallery-link">
                   <ExternalLink size={14} /> {t('slides_open')}

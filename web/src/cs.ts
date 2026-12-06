@@ -855,6 +855,8 @@ export const cs = {
   background_invalid: "Neplatný obrázek na pozadí: adresa http(s):// nebo nahraný obrázek",
   bg_show: "Obrázek na pozadí serveru",
   bg_show_hint: "Nastavuje správce; vypnutí platí jen pro tento prohlížeč.",
+  times_utc: "Časy v UTC",
+  times_utc_hint: "DX skener, nahrávky, záznamy a seznamy ukazují UTC místo času tohoto počítače. Platí jen pro tento prohlížeč.",
   setup_title: "Nastavení MagicDAB",
   setup_open: "Otevřít průvodce nastavením",
   setup_open_help: "Kroky prvního spuštění znovu: název, poloha, vstup, heslo, tunel.",

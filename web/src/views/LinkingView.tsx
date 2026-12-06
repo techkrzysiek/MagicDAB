@@ -4,6 +4,7 @@ import { useStore } from '../store'
 import { useT } from '../i18n'
 import { linkingCommand } from '../actions'
 import FmView from './FmView'
+import { clockTime } from '../util'
 
 const mhz = (khz?: number) => (khz ? (khz / 1000).toFixed(1) + ' MHz' : '')
 
@@ -85,7 +86,7 @@ export default function LinkingView() {
   const m = s.measurement
   const phaseName = t(('link_phase_' + s.phase.name) as never) || s.phase.name
   const piOk = s.fm.pi != null && s.targets.some((x) => x.pi === s.fm.pi)
-  const time = (ms: number) => new Date(ms).toLocaleTimeString()
+  const time = (ms: number) => clockTime(ms / 1000)
   return (
     <div className="view link-view">
       <div className="link-head">

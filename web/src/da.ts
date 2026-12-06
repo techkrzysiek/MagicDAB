@@ -855,6 +855,8 @@ export const da = {
   background_invalid: "Ugyldigt baggrundsbillede: en http(s)://-adresse eller et uploadet billede",
   bg_show: "Serverens baggrundsbillede",
   bg_show_hint: "Sat af administratoren; at slå det fra gælder kun denne browser.",
+  times_utc: "Tider i UTC",
+  times_utc_hint: "DX-scanner, optagelser, logge og lister viser UTC i stedet for denne computers tid. Gælder kun denne browser.",
   setup_title: "Opsætning af MagicDAB",
   setup_open: "Åbn opsætningsguiden",
   setup_open_help: "Trinnene fra første start igen: navn, position, indgang, adgangskode, tunnel.",
