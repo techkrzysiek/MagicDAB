@@ -820,12 +820,17 @@ impl Radio {
             "getGallery" => {
                 let Some(sid) = msg["sid"].as_u64().map(|s| s as u32) else { return };
                 let have: Vec<u64> = msg["have"].as_array().map(|a| a.iter().filter_map(|v| v.as_u64()).collect()).unwrap_or_default();
-                self.hub.send(client, text(&self.gallery.index_json(sid)));
+                // (a listener on a multiplex of its own: the slides of that receiver)
+                let slot = self.hub.slot_of(client);
+                let gallery = match self.slots.get(slot).filter(|_| slot != 0) {
+                    Some(e) => &e.slot.gallery,
+                    None => &self.gallery,
+                };
+                let index = text(&gallery.index_json(sid));
                 // the pictures only to a client that takes what it gets
-                if self.hub.queue_free(client) < 256 {
-                    return;
-                }
-                for (h, data) in self.gallery.images(sid, &have) {
+                let images = if self.hub.queue_free(client) < 256 { Vec::new() } else { gallery.images(sid, &have) };
+                self.hub.send(client, index);
+                for (h, data) in images {
                     self.hub.send(client, binary(BIN_IMAGE, &h, &data));
                 }
             }

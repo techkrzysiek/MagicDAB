@@ -2,10 +2,10 @@
 //! to the main receiver (docs/multi-mux.md). The main receiver is "slot 0",
 //! the rest of radio.rs. A side slot decodes a channel mapped to an ETI / EDI
 //! stream or an IQ recording for its own listeners: they get its ensemble,
-//! signal, time, DLS, slides, data services and audio. What is about "the"
-//! receiver (the change log, the service list, dynamic labels, TII, scans,
-//! RadioDNS, linking, /api, the gallery, raw recording, the spectrum) stays
-//! with the main one.
+//! signal, time, DLS, slides (and their gallery), data services and audio.
+//! What is about "the" receiver (the change log, the service list, dynamic
+//! labels, TII, scans, RadioDNS, linking, /api, raw recording, the spectrum)
+//! stays with the main one.
 
 use super::{
     data_progress_json, dls_json, dls_lines_json, format_json, note_data_progress, send_service_state, service_label, signal_json,
@@ -236,6 +236,8 @@ pub struct Slot {
     signal: SignalInfo,
     time: Option<DabTime>,
     data_progress: DataProgress,
+    /// The slides its stations sent (the Slides view of its listeners).
+    pub(super) gallery: crate::gallery::Gallery,
     pending_clears: HashMap<ServiceKey, Instant>,
     opened: Instant,
     /// A playback: what was heard beside the frames (dxrec.rs), the signal
@@ -712,6 +714,7 @@ impl Radio {
             signal: SignalInfo::default(),
             time: None,
             data_progress: DataProgress::new(),
+            gallery: Default::default(),
             pending_clears: HashMap::new(),
             opened: Instant::now(),
             list_dirty: None,
@@ -753,6 +756,7 @@ impl Radio {
             signal: SignalInfo::default(),
             time: None,
             data_progress: DataProgress::new(),
+            gallery: Default::default(),
             pending_clears: HashMap::new(),
             opened: Instant::now(),
             list_dirty: None,
@@ -1111,6 +1115,7 @@ impl Radio {
                 // texts and slides of the old one go (as for the main receiver, rx.rs)
                 if matches!((s.ensemble.eid, ens.eid), (Some(a), Some(b)) if a != b) {
                     s.services.clear();
+                    s.gallery.clear();
                     s.journaline.clear();
                     s.tpeg.clear();
                     self.hub.broadcast(text(&dls_lines_json(&s.services)), |c| c.slot == id);
@@ -1243,9 +1248,15 @@ impl Radio {
                 }) {
                     return;
                 }
-                let catslide = slide_category(&object).filter(|&(cat, slide)| cat != 0 && slide != 0);
+                // (category 0 takes the slide out of its category, as on the main receiver)
+                let catslide = slide_category(&object);
+                if let Some((0, slide)) = catslide.filter(|&(_, s)| s != 0) {
+                    s.gallery.decategorise(key.sid, slide);
+                }
+                let catslide = catslide.filter(|&(cat, slide)| cat != 0 && slide != 0);
                 let h = slide_header(key, &object, catslide);
                 let data = Arc::new(object.body);
+                s.gallery.add(key.sid, catslide, &h, &data);
                 self.hub.broadcast(binary(BIN_IMAGE, &h, &data), |c| c.slot == id && c.service == Some(key));
                 s.services.entry(key).or_default().slide = Some((h.clone(), data.clone()));
                 // the last slide of the station on this multiplex, for whoever tunes there
