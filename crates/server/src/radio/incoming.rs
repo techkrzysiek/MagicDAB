@@ -123,6 +123,7 @@ impl Radio {
                         self.tune(&ch);
                         // everybody on the main receiver follows the new multiplex
                         self.main_service = Some(key);
+                        self.remember_station(key);
                         for id in self.hub.ids_in(0) {
                             self.hub.update(id, |c| c.service = Some(key));
                         }
@@ -152,6 +153,7 @@ impl Radio {
                 if can_tune(&self.hub, &self.settings, client) || self.main_service.is_none() {
                     let changed = self.main_service != Some(key);
                     self.main_service = Some(key);
+                    self.remember_station(key);
                     self.settings.last_service = Some(key.sid);
                     self.settings_dirty = true;
                     if changed && self.dongle_active() {
@@ -333,6 +335,8 @@ impl Radio {
                     for id in self.hub.ids_in(0) {
                         self.hub.update(id, |c| c.service = None);
                     }
+                    // (a station plays again once the multiplex is known)
+                    self.pick_after_tune = Some(Instant::now());
                     self.update_decoding();
                 }
             }

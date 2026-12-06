@@ -138,6 +138,9 @@ pub struct Settings {
     pub location: Option<Location>,
     pub last_channel: Option<String>,
     pub last_service: Option<u32>,
+    /// The station last chosen on each channel: it plays again when the
+    /// receiver is tuned there by its channel (radio.rs `pick_after_tune`).
+    pub channel_services: std::collections::BTreeMap<String, u32>,
     pub idle_scan: IdleScan,
     pub opus_bitrate: u32,
     pub tii_mode: TiiMode,
@@ -392,6 +395,7 @@ impl Default for Settings {
             location: None,
             last_channel: None,
             last_service: None,
+            channel_services: Default::default(),
             idle_scan: IdleScan::default(),
             opus_bitrate: 192_000,
             tii_mode: TiiMode::Sensitive,

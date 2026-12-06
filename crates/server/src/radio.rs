@@ -342,6 +342,9 @@ pub struct Radio {
     /// the same one selected again soon gets nothing more (a flood of selects
     /// would be a flood of slides).
     service_sent: HashMap<u64, (ServiceKey, Instant)>,
+    /// Tuned by the channel, no station chosen yet (since when): one is
+    /// picked once the multiplex is known (`pick_after_tune`).
+    pick_after_tune: Option<Instant>,
     /// Listeners told their station is not decoded (over settings.max_services).
     told_not_decoded: HashSet<(u64, ServiceKey)>,
     wants: HashMap<ServiceKey, (bool, bool)>,
@@ -653,6 +656,7 @@ impl Radio {
             decoding: HashSet::new(),
             told_not_decoded: HashSet::new(),
             service_sent: HashMap::new(),
+            pick_after_tune: None,
             wants: HashMap::new(),
             audio,
             signal: SignalInfo::default(),
@@ -1054,6 +1058,69 @@ impl Radio {
         }
     }
 
+    /// Tuned by the channel (no station chosen): the station last chosen on
+    /// that channel plays, else the first of the list (by name, as the page
+    /// lists them, once the names came: 6 s at most), and the listeners of
+    /// the main receiver follow. Before, the receiver stayed silent until
+    /// somebody picked a station.
+    fn pick_after_tune(&mut self) {
+        let Some(at) = self.pick_after_tune else { return };
+        if self.main_service.is_some() || self.scan.is_some() || at.elapsed() > Duration::from_secs(30) {
+            self.pick_after_tune = None;
+            return;
+        }
+        let ens = &self.ensemble;
+        let audio: Vec<_> = ens.services.values().filter(|s| s.is_audio()).collect();
+        if ens.eid.is_none() || audio.is_empty() {
+            return;
+        }
+        let remembered = self.channel.as_ref().and_then(|c| self.settings.channel_services.get(c)).copied();
+        let sid = match remembered.filter(|sid| audio.iter().any(|s| s.sid == *sid)) {
+            Some(sid) => sid,
+            None => {
+                if audio.iter().any(|s| s.label.is_none()) && at.elapsed() < Duration::from_secs(6) {
+                    return;
+                }
+                let name = |s: &&magicdab_dab::ensemble::Service| s.label.as_ref().map(|l| l.text.trim().to_lowercase());
+                let Some(first) = audio.iter().min_by(|a, b| match (name(a), name(b)) {
+                    (Some(x), Some(y)) => x.cmp(&y),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => a.sid.cmp(&b.sid),
+                }) else {
+                    return;
+                };
+                first.sid
+            }
+        };
+        self.pick_after_tune = None;
+        let key = ServiceKey { sid, scids: 0 };
+        log::info!(
+            "{}: {} plays ({})",
+            self.channel.as_deref().unwrap_or("?"),
+            self.service_name(sid),
+            if remembered == Some(sid) { "last chosen here" } else { "first of the list" }
+        );
+        self.main_service = Some(key);
+        self.settings.last_service = Some(sid);
+        self.settings_dirty = true;
+        for id in self.hub.ids_in(0) {
+            self.hub.update(id, |c| c.service = Some(key));
+        }
+        self.hub.broadcast_main(text(&json!({"type": "select", "sid": sid, "scids": 0, "reason": "tuned"})));
+        self.update_decoding();
+    }
+
+    /// The station chosen on the main receiver is remembered for its channel.
+    pub(super) fn remember_station(&mut self, key: ServiceKey) {
+        if let Some(ch) = self.channel.clone() {
+            if self.settings.channel_services.get(&ch) != Some(&key.sid) {
+                self.settings.channel_services.insert(ch, key.sid);
+                self.settings_dirty = true;
+            }
+        }
+    }
+
     fn send_initial_service(&self, client: u64) {
         if let Some(m) = self.main_service {
             self.hub.send(client, text(&json!({"type": "select", "sid": m.sid, "scids": m.scids, "reason": "initial"})));
@@ -1375,6 +1442,7 @@ impl Radio {
         self.fig_cache.save_if_due();
         self.spi.save_if_due();
         self.check_services();
+        self.pick_after_tune();
         self.side_tick();
         self.gps_tick();
         self.tcp_tuner_tick();
