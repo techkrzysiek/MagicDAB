@@ -283,9 +283,11 @@ function OverloadBanner() {
   return <div className="banner">{(o.cpu != null ? t('overload_cpu').replace('{cpu}', String(o.cpu)) : t('overload')).replace('{lost}', String(lost))}</div>
 }
 
-/** The DTR-100 reports reception as 0..4 bars (its chip's error rate). */
-function dongleLevel(s: Signal): 0 | 1 | 2 | 3 {
+/** The DTR-100: bars from its chip's SNR as for the other tuners, else the
+ *  0..4 bars it reports itself (its chip's error rate). */
+function dongleLevel(s: Signal, protection: string | null | undefined): 0 | 1 | 2 | 3 {
   if (!s.synced) return 0
+  if (s.chipSnr != null) return signalLevel(true, true, s.chipSnr, protection)
   return Math.max(1, Math.min(3, s.bars ?? 0)) as 1 | 2 | 3
 }
 
@@ -295,8 +297,11 @@ function signalText(signal: Signal | null | undefined, t: (k: string) => string)
   // a DX recording: the signal as recorded, when the recording kept it
   if (signal?.input === 'file') return signal.recorded && signal.synced ? `${signal.snr.toFixed(1)} dB` : t('playback_file')
   if (signal?.input === 'eti' && signal.synced) return 'ETI/EDI'
-  // (no I/Q, so no SNR: the chip's own channel error rate, 0 = perfect)
-  if (signal?.input === 'dongle' && signal.synced) return signal.cer != null ? `CER ${signal.cer}` : 'DTR-100'
+  // (no I/Q: the chip's own SNR; without it its channel error rate, 0 = perfect)
+  if (signal?.input === 'dongle' && signal.synced) {
+    if (signal.chipSnr != null) return `${signal.chipSnr.toFixed(1)} dB`
+    return signal.cer != null ? `CER ${signal.cer}` : 'DTR-100'
+  }
   return signal?.synced ? `${signal.snr.toFixed(1)} dB` : signal?.signal ? t('searching') : t('no_signal')
 }
 
@@ -305,7 +310,7 @@ function signalText(signal: Signal | null | undefined, t: (k: string) => string)
 function barsOf(signal: Signal | null | undefined, protection: string | null | undefined) {
   if (!signal) return 0
   if ((signal.input === 'eti' || (signal.input === 'file' && !signal.recorded)) && signal.synced) return 3
-  if (signal.input === 'dongle') return dongleLevel(signal)
+  if (signal.input === 'dongle') return dongleLevel(signal, protection)
   return signalLevel(signal.synced, signal.signal, signal.snr, protection)
 }
 
@@ -531,7 +536,7 @@ function StatusBar() {
     <footer className={'statusbar' + (playback ? ' playback' : '')}>
       {playback && <History size={15} className="pb-mark" aria-label={t('playback_title')} />}
       <SignalBars level={lvl} synced={!!signal?.synced} />
-      <span title={signal?.input === 'dongle' ? 'DTR-100' : playback ? t('playback_signal_help') : t('snr')}>
+      <span title={signal?.input === 'dongle' ? `${t('snr')}, DTR-100` : playback ? t('playback_signal_help') : t('snr')}>
         <span className="sr-only">{t('signal_sr')} </span>
         {signalText(signal, t)}
       </span>

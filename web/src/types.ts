@@ -220,9 +220,11 @@ export interface Signal {
   input?: string
   /** a DX recording: the signal is the one recorded with it */
   recorded?: boolean
-  /** DTR-100: reception as the dongle reports it (0..4) and its channel error rate. */
+  /** DTR-100: reception as the dongle reports it (0..4), its channel error rate
+   *  and its chip's own SNR (dB; none where the stick's controller passes the audio). */
   bars?: number
   cer?: number | null
+  chipSnr?: number | null
   synced: boolean
   signal: boolean
   snr: number
