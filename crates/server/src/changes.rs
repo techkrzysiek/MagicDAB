@@ -560,9 +560,9 @@ impl ChangeTracker {
                         if !o.protection.is_empty() {
                             diff("protection", o.protection.clone(), s.protection.clone());
                         }
-                        // PTY (FIG 0/17) and applications (FIG 0/13) may simply not have
-                        // arrived yet: a missing value counts only after a long observation.
-                        // A dynamic PTY is followed silently, other changes once they lasted.
+                        // PTY (FIG 0/17) may simply not have arrived yet: a missing value
+                        // counts only after a long observation. A dynamic PTY is followed
+                        // silently, other changes once they lasted.
                         if (s.pty.is_some() || long) && o.pty != s.pty && !s.pty_dynamic {
                             match self.pending_pty.get(&pty_key) {
                                 Some((p, t)) if *p == s.pty && t.elapsed() >= PTY_CONFIRM => {
@@ -582,8 +582,13 @@ impl ChangeTracker {
                         } else if o.pty == s.pty {
                             self.pending_pty.remove(&pty_key);
                         }
-                        if !s.user_apps.is_empty() || long {
-                            diff("userApps", o.user_apps.join(", "), s.user_apps.join(", "));
+                        // applications (FIG 0/13): a new one is news; one that is missing was
+                        // most likely not heard (on a weak multiplex they came and went in
+                        // the log, "SlideShow → -" and back), so it is neither reported nor
+                        // forgotten (below)
+                        let apps = with_new_apps(&o.user_apps, &s.user_apps);
+                        if apps.len() > o.user_apps.len() {
+                            diff("userApps", o.user_apps.join(", "), apps.join(", "));
                         }
                     }
                 }
@@ -619,16 +624,12 @@ impl ChangeTracker {
                 s.pty = o.pty;
             }
         }
-        if !long {
-            for (sid, s) in services.iter_mut() {
-                if let Some(o) = old.services.get(sid) {
-                    if s.pty.is_none() {
-                        s.pty = o.pty;
-                    }
-                    if s.user_apps.is_empty() {
-                        s.user_apps = o.user_apps.clone();
-                    }
+        for (sid, s) in services.iter_mut() {
+            if let Some(o) = old.services.get(sid) {
+                if !long && s.pty.is_none() {
+                    s.pty = o.pty;
                 }
+                s.user_apps = with_new_apps(&o.user_apps, &s.user_apps);
             }
         }
         old.services = services;
@@ -1755,6 +1756,14 @@ fn recording_line(name: Option<&str>, base: Option<&str>, w: &Words) -> Option<S
     }
 }
 
+/// The applications known, with the new ones heard now after them (one not
+/// heard now stays: see the comparison).
+fn with_new_apps(known: &[String], heard: &[String]) -> Vec<String> {
+    let mut apps = known.to_vec();
+    apps.extend(heard.iter().filter(|a| !known.contains(a)).cloned());
+    apps
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1826,6 +1835,28 @@ mod tests {
         for (_, since) in t.pending_structure.values_mut() {
             *since -= STRUCTURE_CONFIRM;
         }
+    }
+
+    #[test]
+    fn a_slideshow_not_heard_on_a_weak_multiplex_is_no_change() {
+        let (mut t, dir) = tracker();
+        let mute = crate::config::NotifyMute::default();
+        let mut sls = ensemble(4);
+        let sls_app =
+            magicdab_dab::ensemble::UserApp { ua_type: 0x002, xpad_app_type: Some(12), dscty: None, dg_flag: false, data: Vec::new() };
+        sls.services.get_mut(&0x7C40).unwrap().components[0].user_apps = vec![sls_app.clone()];
+        t.observe("12A", &sls, true, &[], &mute);
+        // a long observation without its FIG 0/13, then with it again: nothing to report
+        let without = ensemble(4);
+        assert!(t.observe("12A", &without, true, &[], &mute).is_none());
+        assert!(t.observe("12A", &sls, true, &[], &mute).is_none());
+        // a new application is news
+        let mut more = sls.clone();
+        let spi = magicdab_dab::ensemble::UserApp { ua_type: 0x007, xpad_app_type: None, dscty: None, dg_flag: false, data: Vec::new() };
+        more.services.get_mut(&0x7C40).unwrap().components[0].user_apps = vec![sls_app, spi];
+        let ev = t.observe("12A", &more, true, &[], &mute).expect("a new application");
+        assert!(ev.changes.iter().any(|c| c.kind == "userApps"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
