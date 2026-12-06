@@ -311,13 +311,16 @@ pub fn start_successor() -> bool {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let mut cmd = std::process::Command::new(exe);
     cmd.args(args).env("MAGICDAB_RESTARTED", "1").env("MAGICDAB_PREDECESSOR", std::process::id().to_string());
-    // the window stays in the tray if it was there
+    // the window stays in the tray, or minimised, if it was so
     #[cfg(all(windows, feature = "desktop"))]
-    if crate::desktop::hidden() {
-        cmd.env("MAGICDAB_HIDDEN", "1");
-    } else {
-        // (inherited from a start in the tray before)
-        cmd.env_remove("MAGICDAB_HIDDEN");
+    {
+        // (inherited from a start before)
+        cmd.env_remove("MAGICDAB_HIDDEN").env_remove("MAGICDAB_MINIMIZED");
+        if crate::desktop::hidden() {
+            cmd.env("MAGICDAB_HIDDEN", "1");
+        } else if crate::desktop::minimized() {
+            cmd.env("MAGICDAB_MINIMIZED", "1");
+        }
     }
     match cmd.spawn() {
         Ok(_) => {

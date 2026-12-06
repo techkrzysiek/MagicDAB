@@ -39,7 +39,7 @@ pub fn instance_file(data_dir: &Path) -> std::path::PathBuf {
 #[cfg(all(windows, feature = "desktop"))]
 mod window;
 #[cfg(all(windows, feature = "desktop"))]
-pub use window::{hidden, message, quit_requested, run, show};
+pub use window::{hidden, message, minimized, quit_requested, run, show};
 
 /// Position and inner size of the window (physical pixels) that fit the
 /// desktop `area` of a monitor (left, top, right, bottom, without the

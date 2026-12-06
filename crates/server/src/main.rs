@@ -171,6 +171,8 @@ async fn main() {
         || cfg!(target_os = "macos")
         || ((std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some()) && !update::in_container());
     let mut start_hidden = std::env::var_os("MAGICDAB_HIDDEN").is_some();
+    // (an update: the window minimised as the program before had it)
+    let start_minimized = std::env::var_os("MAGICDAB_MINIMIZED").is_some();
     let mut base_path = None;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -396,13 +398,13 @@ async fn main() {
         let _ = browser;
         // the window (in the tray when asked or switched off in the settings)
         let hidden = start_hidden || !radio.settings.open_browser;
-        desktop::run(port, data_dir.clone(), hidden);
+        desktop::run(port, data_dir.clone(), hidden, start_minimized);
     }
     // started from Explorer: show the interface (unless switched off in the
     // settings, and not again after an update)
     #[cfg(not(all(windows, feature = "desktop")))]
     {
-        let _ = start_hidden;
+        let _ = (start_hidden, start_minimized);
         if browser && radio.settings.open_browser && std::env::var_os("MAGICDAB_RESTARTED").is_none() {
             open_browser(&format!("http://localhost:{port}/"));
         }

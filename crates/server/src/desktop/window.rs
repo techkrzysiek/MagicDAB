@@ -26,6 +26,8 @@ enum UserEvent {
 
 static PROXY: Mutex<Option<EventLoopProxy<UserEvent>>> = Mutex::new(None);
 static HIDDEN: AtomicBool = AtomicBool::new(false);
+/// The window is on the taskbar, minimised.
+static MINIMIZED: AtomicBool = AtomicBool::new(false);
 static QUIT: LazyLock<Notify> = LazyLock::new(Notify::new);
 
 /// Bring the window to the front (a second start of the program).
@@ -38,6 +40,12 @@ pub fn show() {
 /// The window is hidden in the tray (an update starts the new version so).
 pub fn hidden() -> bool {
     HIDDEN.load(Ordering::SeqCst)
+}
+
+/// The window is minimised (an update starts the new version so too: on a
+/// computer used over Remote Desktop it popped up after every update).
+pub fn minimized() -> bool {
+    MINIMIZED.load(Ordering::SeqCst)
 }
 
 /// The user chose to quit.
@@ -276,9 +284,9 @@ const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreen
 /// Start the window (or only the tray icon and the browser when WebView2 is
 /// not available) in a thread of its own. Should it fail, the browser: the
 /// receiver must never run on unseen.
-pub fn run(port: u16, data_dir: PathBuf, start_hidden: bool) {
+pub fn run(port: u16, data_dir: PathBuf, start_hidden: bool, start_minimized: bool) {
     let _ = std::thread::Builder::new().name("window".into()).spawn(move || {
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| event_loop(port, data_dir, start_hidden))).is_err() {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| event_loop(port, data_dir, start_hidden, start_minimized))).is_err() {
             log::error!("the window failed, using the browser");
             message(tr(
                 "Okno MagicDAB nie mogło się otworzyć – interfejs otworzy się w przeglądarce.",
@@ -294,9 +302,10 @@ fn show_window(window: &Window) {
     window.set_minimized(false);
     window.set_focus();
     HIDDEN.store(false, Ordering::SeqCst);
+    MINIMIZED.store(false, Ordering::SeqCst);
 }
 
-fn event_loop(port: u16, data_dir: PathBuf, start_hidden: bool) {
+fn event_loop(port: u16, data_dir: PathBuf, start_hidden: bool, start_minimized: bool) {
     // COM and OLE in this thread (single-threaded apartment): WebView2 needs it
     #[link(name = "ole32")]
     extern "system" {
@@ -366,10 +375,18 @@ fn event_loop(port: u16, data_dir: PathBuf, start_hidden: bool) {
         }
     }
     if webview.is_some() && !start_hidden {
-        show_window(&window);
+        if start_minimized {
+            // (on the taskbar, as the program before was: an update)
+            window.set_visible(true);
+            window.set_minimized(true);
+            MINIMIZED.store(true, Ordering::SeqCst);
+        } else {
+            show_window(&window);
+        }
     } else {
         HIDDEN.store(true, Ordering::SeqCst);
-        if prefs.server_mode && !start_hidden {
+        // (not after an update: nobody may be at the computer to answer)
+        if prefs.server_mode && !start_hidden && std::env::var_os("MAGICDAB_RESTARTED").is_none() {
             server_note(proxy.clone());
         }
     }
@@ -438,6 +455,7 @@ fn event_loop(port: u16, data_dir: PathBuf, start_hidden: bool) {
                 }
             }
             Event::WindowEvent { event: WindowEvent::Moved(_) | WindowEvent::Resized(_), .. } => {
+                MINIMIZED.store(window.is_minimized(), Ordering::SeqCst);
                 if geometry_saved.elapsed() > Duration::from_secs(2) {
                     geometry_saved = Instant::now();
                     save_geometry(&window);
