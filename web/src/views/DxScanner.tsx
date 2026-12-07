@@ -134,6 +134,9 @@ export default function DxScanner() {
     const m = L.map(mapDiv.current).setView(loc ? [loc.lat, loc.lon] : [50, 19], loc ? 7 : 6)
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 18,
+      // OSM blocks tiles sent without a Referer; set on each tile so that a proxy's
+      // Referrer-Policy (e.g. same-origin from nginx) cannot strip it
+      referrerPolicy: 'strict-origin-when-cross-origin',
       attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
     }).addTo(m)
     layer.current = L.layerGroup().addTo(m)
