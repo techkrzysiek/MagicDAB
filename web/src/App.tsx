@@ -577,49 +577,54 @@ function StatusBar() {
   const playback = useStore((s) => !!s.state?.playbackInfo)
   return (
     <footer className={'statusbar' + (playback ? ' playback' : '')}>
-      {playback && <History size={15} className="pb-mark" aria-label={t('playback_title')} />}
-      <SignalMark signal={signal} level={lvl} />
-      <span title={signal?.input === 'dongle' ? `${t('snr')}, DTR-100` : playback ? t('playback_signal_help') : t('snr')}>
-        <span className="sr-only">{t('signal_sr')} </span>
-        {signalText(signal, t)}
-      </span>
-      <span className="ens-chip">{ensLabel}</span>
-      <ReconfigChip />
-      <AntennaChip />
-      <LockChip />
+      {/* (two sides of the same width: the clock stays in the middle whatever the signal text) */}
+      <div className="sb-side">
+        {playback && <History size={15} className="pb-mark" aria-label={t('playback_title')} />}
+        <SignalMark signal={signal} level={lvl} />
+        <span title={signal?.input === 'dongle' ? `${t('snr')}, DTR-100` : playback ? t('playback_signal_help') : t('snr')}>
+          <span className="sr-only">{t('signal_sr')} </span>
+          {signalText(signal, t)}
+        </span>
+        <span className="ens-chip">{ensLabel}</span>
+        <ReconfigChip />
+        <AntennaChip />
+        <LockChip />
+      </div>
       <div className="center">
         <Clock />
       </div>
-      <Latency />
-      {admin ? (
-        // the admin opens the list (kick, ban)
-        <button className="icon-btn listeners-btn" title={t('listeners')} onClick={() => useStore.getState().set({ listenersOpen: true })}>
-          <Users size={15} /> <span className="sr-only">{t('listeners')}: </span>
-          {listeners}
+      <div className="sb-side sb-right">
+        <Latency />
+        {admin ? (
+          // the admin opens the list (kick, ban)
+          <button className="icon-btn listeners-btn" title={t('listeners')} onClick={() => useStore.getState().set({ listenersOpen: true })}>
+            <Users size={15} /> <span className="sr-only">{t('listeners')}: </span>
+            {listeners}
+          </button>
+        ) : (
+          <span className="muted" title={t('listeners')} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <Users size={15} /> <span className="sr-only">{t('listeners')}: </span>
+            {listeners}
+          </span>
+        )}
+        <button className="icon-btn" onClick={toggleAudio} title={audioEnabled ? t('stop') : t('play')}>
+          {audioEnabled ? <Square /> : <Play />}
         </button>
-      ) : (
-        <span className="muted" title={t('listeners')} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-          <Users size={15} /> <span className="sr-only">{t('listeners')}: </span>
-          {listeners}
-        </span>
-      )}
-      <button className="icon-btn" onClick={toggleAudio} title={audioEnabled ? t('stop') : t('play')}>
-        {audioEnabled ? <Square /> : <Play />}
-      </button>
-      <button className="icon-btn" onClick={toggleMute} title={t('mute')}>
-        {muted ? <VolumeX /> : <Volume2 />}
-      </button>
-      <input
-        className="volume"
-        type="range"
-        min={0}
-        max={1}
-        step={0.01}
-        value={muted ? 0 : volume}
-        onChange={(e) => setVolume(parseFloat(e.target.value))}
-        title={t('volume')}
-        aria-label={t('volume')}
-      />
+        <button className="icon-btn" onClick={toggleMute} title={t('mute')}>
+          {muted ? <VolumeX /> : <Volume2 />}
+        </button>
+        <input
+          className="volume"
+          type="range"
+          min={0}
+          max={1}
+          step={0.01}
+          value={muted ? 0 : volume}
+          onChange={(e) => setVolume(parseFloat(e.target.value))}
+          title={t('volume')}
+          aria-label={t('volume')}
+        />
+      </div>
     </footer>
   )
 }

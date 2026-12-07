@@ -437,7 +437,9 @@ a {
 .statusbar {
   grid-row: 2;
   grid-column: 1 / span 2;
-  display: flex;
+  /* the clock in the middle of the bar, not of what the two sides leave */
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
   gap: 12px;
   padding: 0 16px;
@@ -503,8 +505,18 @@ a {
   color: var(--accent);
 }
 
+.statusbar .sb-side {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.statusbar .sb-right {
+  justify-content: flex-end;
+}
+
 .statusbar .center {
-  flex: 1;
   text-align: center;
   white-space: nowrap;
   overflow: hidden;
@@ -3676,15 +3688,22 @@ table.table {
     overflow-x: auto;
   }
   .statusbar {
+    display: flex;
     gap: 10px;
     padding: 0 10px;
+  }
+  .statusbar .sb-side {
+    gap: 10px;
+  }
+  .statusbar .sb-right {
+    margin-left: auto;
   }
   .statusbar .center,
   .statusbar .ens-chip,
   .statusbar .volume {
     display: none;
   }
-  .statusbar > span {
+  .statusbar .sb-side > span {
     white-space: nowrap;
   }
   .statusbar .muted {
