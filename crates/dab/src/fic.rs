@@ -141,12 +141,14 @@ impl FicDecoder {
     }
 
     /// Decode the FIC of one frame; `on_fib` receives every FIB with a valid CRC
-    /// (30 bytes of FIG data). Returns the number of FIBs with CRC errors.
-    pub fn decode(&mut self, soft: &[i8], mut on_fib: impl FnMut(&[u8])) -> usize {
+    /// (30 bytes of FIG data) with its FIB group (the CIF of the frame it belongs
+    /// to), or None for one recovered from earlier receptions (its CIF count is
+    /// an old one). Returns the number of FIBs with CRC errors.
+    pub fn decode(&mut self, soft: &[i8], mut on_fib: impl FnMut(Option<usize>, &[u8])) -> usize {
         debug_assert_eq!(soft.len(), FIC_BITS);
         let mut errors = 0;
         self.raw.clear();
-        for block in soft.chunks_exact(BLOCK_BITS) {
+        for (group, block) in soft.chunks_exact(BLOCK_BITS).enumerate() {
             self.pattern.depuncture(block, &mut self.mother);
             self.viterbi.decode(&self.mother, &mut self.bits);
             // the decoded bits encoded again against the received hard decisions
@@ -166,7 +168,7 @@ impl FicDecoder {
             for (i, fib) in self.bytes.chunks_exact(FIB_BYTES).enumerate() {
                 self.fib_total += 1;
                 if check_crc16(fib) {
-                    on_fib(&fib[..30]);
+                    on_fib(Some(group), &fib[..30]);
                 } else {
                     self.fib_errors += 1;
                     errors += 1;
@@ -179,7 +181,7 @@ impl FicDecoder {
                 for (i, _) in failed.iter().enumerate().filter(|(_, f)| **f) {
                     if let Some(fib) = self.recover(block, i) {
                         self.fib_recovered += 1;
-                        on_fib(&fib[..30]);
+                        on_fib(None, &fib[..30]);
                         let at = self.raw.len() - 3 * FIB_BYTES + i * FIB_BYTES;
                         self.raw[at..at + FIB_BYTES].copy_from_slice(&fib);
                     }
@@ -241,7 +243,7 @@ mod tests {
             let mut good = Vec::new();
             for _ in 0..3 {
                 let soft = noisy_frame(&fibs, 35.0, &mut seed);
-                dec.decode(&soft, |f| good.push(f.to_vec()));
+                dec.decode(&soft, |_, f| good.push(f.to_vec()));
             }
             (good, dec.fib_recovered)
         };
@@ -276,7 +278,7 @@ mod tests {
             soft[i * 307 + 11] = -soft[i * 307 + 11];
         }
         let mut dec = FicDecoder::new();
-        dec.decode(&soft, |_| {});
+        dec.decode(&soft, |_, _| {});
         assert_eq!(dec.coded_bits, FIC_BITS as u64);
         assert_eq!(dec.coded_errors, 30);
     }

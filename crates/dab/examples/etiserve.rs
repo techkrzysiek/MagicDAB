@@ -63,7 +63,7 @@ impl FrameSink for Server {
         // FIBs of the 4 CIFs (failed ones replaced by empty FIBs)
         let mut fibs: Vec<Vec<u8>> = Vec::new();
         let figs = &mut self.figs;
-        self.fic.decode(&frame.fic, |fib| {
+        self.fic.decode(&frame.fic, |_, fib| {
             figs.parse_fib(fib);
             let mut f = fib.to_vec();
             f.extend_from_slice(&crc16_ccitt(fib).to_be_bytes());

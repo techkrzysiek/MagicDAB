@@ -339,6 +339,9 @@ export interface Store {
   statsHistory: StatsPoint[]
   /** round trip of a ping over the connection (ms); late: no answer for a while */
   latency: { ms: number; late: boolean } | null
+  /** a reconfiguration of the multiplex announced in its FIC: the switch expected
+   *  (switchAt) or done (doneAt), local ms; flags 1 sub-channels, 2 services, 3 both */
+  reconfig: { flags: number; switchAt: number | null; doneAt: number | null } | null
   /** the list of keyboard shortcuts is shown */
   shortcutsOpen: boolean
   /** the first-run wizard is shown */
@@ -451,6 +454,7 @@ export const useStore = create<Store>((set, get) => ({
   stats: null,
   statsHistory: [],
   latency: null,
+  reconfig: null,
   shortcutsOpen: false,
   setupOpen: false,
   showBackground: load('showBackground', true),

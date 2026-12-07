@@ -204,7 +204,7 @@ function handleText(m: any) {
       break
     }
     case 'ensemble':
-      if (m.channel !== st.ensemble.channel) st.set({ dlsAll: {} })
+      if (m.channel !== st.ensemble.channel) st.set({ dlsAll: {}, reconfig: null })
       // slides and texts belong to a multiplex: another one may not carry them
       if (m.channel !== st.ensemble.channel || (m.eid != null && st.ensemble.eid != null && m.eid !== st.ensemble.eid)) {
         for (const d of Object.values(st.services)) {
@@ -233,6 +233,13 @@ function handleText(m: any) {
       break
     case 'listeners':
       st.set({ listeners: m.count })
+      break
+    case 'reconfig':
+      // (the time as seen here: the clocks of server and page may differ)
+      st.set({
+        reconfig:
+          m.inMs != null ? { flags: m.flags, switchAt: Date.now() + m.inMs, doneAt: null } : { flags: m.flags, switchAt: null, doneAt: Date.now() },
+      })
       break
     case 'dxResults':
       st.set({ dxResults: m.results ?? [] })

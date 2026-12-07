@@ -1155,6 +1155,21 @@ impl Radio {
                 }
                 self.update_side_decoding();
             }
+            RxEvent::Reconfig { flags, in_ms, changes } => {
+                match in_ms {
+                    Some(ms) => log::info!(
+                        "{channel} (side receiver): reconfiguration of the multiplex announced ({}), the switch in {:.1} s",
+                        super::rx::reconfig_parts(flags),
+                        ms as f32 / 1000.0
+                    ),
+                    None => log::info!(
+                        "{channel} (side receiver): reconfiguration of the multiplex done ({}){}",
+                        super::rx::reconfig_parts(flags),
+                        super::rx::reconfig_list(&changes)
+                    ),
+                }
+                self.hub.broadcast(text(&super::rx::reconfig_json(flags, in_ms)), |c| c.slot == id);
+            }
             RxEvent::Time(t) => {
                 s.time = Some(t);
                 self.hub.broadcast(text(&time_json(s.time, &s.ensemble)), |c| c.slot == id);

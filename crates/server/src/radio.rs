@@ -462,6 +462,9 @@ pub struct Radio {
     txdb_upload: Option<(u64, String)>,
     tuned_at: Instant,
     last_observe: Instant,
+    /// The switch of a reconfiguration announced in the FIC: its changes are
+    /// looked for at once (from 15 s after it, every 5 s for 2 minutes).
+    reconfigured: Option<Instant>,
     last_reconnect: Instant,
     /// Why the input device could not be started (tried again, logged once).
     device_error: Option<String>,
@@ -747,6 +750,7 @@ impl Radio {
             txdb_upload: None,
             tuned_at: Instant::now(),
             last_observe: Instant::now(),
+            reconfigured: None,
             last_reconnect: Instant::now(),
             device_error: None,
             raw_recorder: Arc::new(parking_lot::Mutex::new(None)),
@@ -1602,6 +1606,18 @@ impl Radio {
             self.logos_sent = Some(Instant::now());
             self.hub.broadcast_all(text(&self.spi.list_json(&self.logo_sids())));
             self.hub.broadcast_all(text(&self.spi.epg_index_json()));
+        }
+        // after the switch of an announced reconfiguration: its changes now, not
+        // after the minutes a new structure otherwise waits (changes.rs), once
+        // what it took away is no longer signalled (about 10 s)
+        if let Some(t) = self.reconfigured {
+            let pending = self.channel.as_deref().is_some_and(|ch| self.changes.reconfig_pending(ch));
+            if !pending || t.elapsed() > Duration::from_secs(135) {
+                self.reconfigured = None;
+            } else if t.elapsed() > Duration::from_secs(15) && self.last_observe.elapsed() > Duration::from_secs(5) && self.scan.is_none() {
+                self.last_observe = Instant::now();
+                self.observe_changes();
+            }
         }
         if self.scan.is_none() && self.ensemble.eid.is_some() && self.last_observe.elapsed() > Duration::from_secs(150) {
             self.last_observe = Instant::now();

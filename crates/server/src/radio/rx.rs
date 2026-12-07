@@ -137,6 +137,22 @@ impl Radio {
                     }
                 }
             }
+            RxEvent::Reconfig { flags, in_ms, changes } => {
+                let ch = self.channel.clone().unwrap_or_default();
+                match in_ms {
+                    Some(ms) => log::info!(
+                        "{ch}: reconfiguration of the multiplex announced ({}), the switch in {:.1} s",
+                        reconfig_parts(flags),
+                        ms as f32 / 1000.0
+                    ),
+                    None => {
+                        log::info!("{ch}: reconfiguration of the multiplex done ({}){}", reconfig_parts(flags), reconfig_list(&changes));
+                        self.changes.reconfigured(&ch, crate::servicelist::now());
+                        self.reconfigured = Some(Instant::now());
+                    }
+                }
+                self.hub.broadcast_main(text(&reconfig_json(flags, in_ms)));
+            }
             RxEvent::Time(t) => {
                 self.time = Some(t);
                 self.hub.broadcast_main(text(&self.time_json()));
@@ -626,4 +642,28 @@ pub(super) fn slideshow_app(ens: &Ensemble, key: ServiceKey) -> u8 {
         .and_then(|s| s.primary())
         .and_then(|c| c.user_apps.iter().find(|u| u.ua_type == 2).and_then(|u| u.xpad_app_type))
         .unwrap_or(12)
+}
+
+/// What a reconfiguration changes, for the log (FIG 0/0 change flags).
+pub(super) fn reconfig_parts(flags: u8) -> &'static str {
+    match flags {
+        1 => "sub-channels",
+        2 => "services",
+        _ => "sub-channels and services",
+    }
+}
+
+/// What a reconfiguration changed, for the log line.
+pub(super) fn reconfig_list(changes: &[String]) -> String {
+    if changes.is_empty() {
+        ": no sub-channel or station seen to change".into()
+    } else {
+        format!(": {}", changes.join("; "))
+    }
+}
+
+/// A reconfiguration of the multiplex to the pages: announced (`inMs` to the
+/// switch) or done (`inMs` null).
+pub(super) fn reconfig_json(flags: u8, in_ms: Option<u32>) -> serde_json::Value {
+    json!({"type": "reconfig", "flags": flags, "inMs": in_ms})
 }

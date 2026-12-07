@@ -1646,6 +1646,12 @@ impl Worker {
 /// goes along: the map's message about it has its signal. DX recordings stay
 /// at the server: their names do not go to the map.
 fn change_event(ev: &ChangeEvent) -> Option<Value> {
+    // (the reconfiguration mark is not in the map's contract: its changes are)
+    let kept: Vec<_> = ev.changes.iter().filter(|c| c.kind != "reconfig").cloned().collect();
+    if kept.is_empty() && !ev.changes.is_empty() && ev.report.is_none() {
+        return None;
+    }
+    let ev = &ChangeEvent { changes: kept, ..ev.clone() };
     let mut v = serde_json::to_value(ev).ok()?;
     if let Some(o) = v.as_object_mut() {
         o.remove("recording");
@@ -2324,12 +2330,18 @@ mod tests {
             recording: Some("2026-01-02_030405_12A_5B7A.eti".into()),
             ..Default::default()
         };
-        let v =
-            change_event(&ChangeEvent { report: Some(report), recording: Some("2026-01-02_030405_12A_5B7A.eti".into()), ..ev }).unwrap();
+        let v = change_event(&ChangeEvent { report: Some(report), recording: Some("2026-01-02_030405_12A_5B7A.eti".into()), ..ev.clone() })
+            .unwrap();
         assert_eq!(
             (v["report"]["seconds"].as_u64(), v["report"]["snrMean"].as_f64(), v["report"]["country"].as_str()),
             (Some(57), Some(21.5), Some("PL"))
         );
         assert!(v.get("recording").is_none() && v["report"].get("recording").is_none());
+        // the reconfiguration mark stays here; an event of it alone not sent
+        let mark = |kind: &str| crate::changes::Change { kind: kind.into(), service: None, sid: None, from: None, to: None };
+        let both = ChangeEvent { changes: vec![mark("reconfig"), mark("capacity")], report: None, recording: None, ..ev.clone() };
+        let v = change_event(&both).unwrap();
+        assert_eq!(v["changes"].as_array().map(|a| a.len()), Some(1));
+        assert!(change_event(&ChangeEvent { changes: vec![mark("reconfig")], report: None, recording: None, ..ev }).is_none());
     }
 }

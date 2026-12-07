@@ -136,6 +136,34 @@ pub struct FigParser {
     pty_now_seen: HashMap<u32, u64>,
     /// When each part of the linking information was last seen.
     linked_seen: HashMap<Linked, u64>,
+    /// The FIB being parsed was recovered from earlier receptions (fic.rs): its
+    /// CIF count and announcement may be old ones. Set by the receiver.
+    pub recovered: bool,
+    /// The CIF count (0..4999) of the last FIG 0/0 of a received FIB, for the
+    /// receiver to place an announced switch in its own frames (taken by it).
+    pub cif_count: Option<u16>,
+    /// A reconfiguration announced by FIG 0/0 (change flags and occurrence
+    /// change), taken when the same announcement came twice.
+    pub announced: Option<Announcement>,
+    pending_announce: Option<Announcement>,
+    /// The one switched to (`apply_next`): not taken again while FIG 0/0 still
+    /// carries it.
+    applied: Option<Announcement>,
+    /// The next configuration (FIG 0/1 and 0/2 with the C/N flag) entry by entry
+    /// (a multiplex groups the entries into FIGs as they fit its FIBs, each time
+    /// otherwise), with how often each came the same: its sub-channels...
+    next_subch: HashMap<u8, (Subchannel, u8)>,
+    /// ...and its services, by (SId, P/D): the entry of FIG 0/2.
+    next_svc: HashMap<(u32, bool), (Vec<u8>, u8)>,
+}
+
+/// A multiplex reconfiguration announced in FIG 0/0 (EN 300 401 clause 6.5.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Announcement {
+    /// 1: the sub-channels change, 2: the services, 3: both.
+    pub flags: u8,
+    /// The lower part (0..249) of the CIF count from which the next configuration applies.
+    pub occurrence: u8,
 }
 
 fn u16be(d: &[u8], i: usize) -> u16 {
@@ -309,6 +337,9 @@ impl FigParser {
             0 => self.fig0_0(body),
             1 if !cn => self.fig0_1(body),
             2 if !cn && !oe => self.fig0_2(body, pd),
+            // the next configuration, sent before an announced reconfiguration
+            1 => self.next_fig(1, false, body),
+            2 if !oe => self.next_fig(2, pd, body),
             3 if !cn => self.fig0_3(body),
             5 => self.fig0_5(body),
             6 => self.fig0_6(body, cn, oe, pd),
@@ -347,6 +378,10 @@ impl FigParser {
             self.revision = revision + 1;
         }
         self.pending_eid = None;
+        if !self.recovered {
+            self.cif_count = Some((d[2] & 0x1F) as u16 * 250 + d[3] as u16);
+            self.announcement(if change != 0 && d.len() >= 5 { Some(Announcement { flags: change, occurrence: d[4] }) } else { None });
+        }
         let e = &mut self.ensemble;
         if e.eid != Some(eid) || e.change_flags != change || e.alarm != alarm {
             e.eid = Some(eid);
@@ -357,6 +392,35 @@ impl FigParser {
     }
 
     fn fig0_1(&mut self, d: &[u8]) {
+        for sc in self.subchannels_of(d) {
+            self.subchannel_seen(sc);
+        }
+    }
+
+    /// A sub-channel of FIG 0/1: taken when it came the same twice in a row.
+    fn subchannel_seen(&mut self, sc: Subchannel) {
+        let id = sc.id;
+        let now = self.fibs;
+        self.subch_seen.entry(id).or_insert(Seen::new(now)).saw(now);
+        if self.ensemble.subchannels.get(&id) == Some(&sc) {
+            self.pending_subch.remove(&id);
+            return;
+        }
+        if self.pending_subch.get(&id) != Some(&sc) {
+            self.pending_subch.insert(id, sc);
+            return;
+        }
+        self.pending_subch.remove(&id);
+        // sub-channels overlapping the confirmed one belong to an earlier configuration
+        let (s0, s1) = (sc.start, sc.start + sc.size);
+        self.ensemble.subchannels.retain(|&k, o| k == id || o.start + o.size <= s0 || o.start >= s1);
+        self.ensemble.subchannels.insert(id, sc);
+        self.changed();
+    }
+
+    /// The sub-channels of a FIG 0/1.
+    fn subchannels_of(&self, d: &[u8]) -> Vec<Subchannel> {
+        let mut out = Vec::new();
         let mut i = 0;
         while i + 3 <= d.len() {
             let id = d[i] >> 2;
@@ -387,23 +451,71 @@ impl FigParser {
             if size == 0 || start as u32 + size as u32 > 864 {
                 continue;
             }
-            let now = self.fibs;
-            self.subch_seen.entry(id).or_insert(Seen::new(now)).saw(now);
-            if self.ensemble.subchannels.get(&id) == Some(&sc) {
-                self.pending_subch.remove(&id);
-                continue;
-            }
-            if self.pending_subch.get(&id) != Some(&sc) {
-                self.pending_subch.insert(id, sc);
-                continue;
-            }
-            self.pending_subch.remove(&id);
-            // sub-channels overlapping the confirmed one belong to an earlier configuration
-            let (s0, s1) = (sc.start, sc.start + sc.size);
-            self.ensemble.subchannels.retain(|&k, o| k == id || o.start + o.size <= s0 || o.start >= s1);
-            self.ensemble.subchannels.insert(id, sc);
-            self.changed();
+            out.push(sc);
         }
+        out
+    }
+
+    /// FIG 0/0: a reconfiguration announced (`Some`) or none (`None`).
+    fn announcement(&mut self, a: Option<Announcement>) {
+        let Some(a) = a else {
+            self.pending_announce = None;
+            self.applied = None;
+            return;
+        };
+        if self.applied == Some(a) || self.announced == Some(a) {
+            return;
+        }
+        if self.pending_announce == Some(a) {
+            self.pending_announce = None;
+            self.announced = Some(a);
+        } else {
+            self.pending_announce = Some(a);
+        }
+    }
+
+    /// A FIG 0/1 or 0/2 of the next configuration (C/N flag set): its entries.
+    fn next_fig(&mut self, ext: u8, pd: bool, d: &[u8]) {
+        // (corrupted FIBs that pass the CRC must not fill the memory)
+        if self.next_subch.len() + self.next_svc.len() >= 512 {
+            self.next_subch.clear();
+            self.next_svc.clear();
+        }
+        if ext == 1 {
+            for sc in self.subchannels_of(d) {
+                count_same(self.next_subch.entry(sc.id).or_insert((sc.clone(), 0)), sc);
+            }
+        } else {
+            for (sid, entry) in fig0_2_entries(d, pd) {
+                count_same(self.next_svc.entry((sid, pd)).or_insert((entry.clone(), 0)), entry);
+            }
+        }
+    }
+
+    /// The switch of an announced reconfiguration, at its CIF: the next
+    /// configuration becomes the current one at once, without waiting for it to
+    /// come twice as the current one (it came twice as the next one: a FIG of a
+    /// corrupted FIB seen once is left out). What it no longer has goes as
+    /// usual, when no longer signalled. Returns its sub-channels.
+    pub fn apply_next(&mut self) -> Vec<Subchannel> {
+        self.applied = self.announced.take().or(self.applied);
+        self.pending_announce = None;
+        let mut subchannels: Vec<Subchannel> = self.next_subch.drain().filter(|(_, (_, n))| *n >= 2).map(|(_, (sc, _))| sc).collect();
+        subchannels.sort_by_key(|sc| sc.id);
+        let mut services: Vec<((u32, bool), Vec<u8>)> =
+            self.next_svc.drain().filter(|(_, (_, n))| *n >= 2).map(|(k, (e, _))| (k, e)).collect();
+        services.sort_by_key(|s| s.0);
+        // sub-channels first: the services refer to them (each given twice, the
+        // way a new one is taken)
+        for sc in &subchannels {
+            self.subchannel_seen(sc.clone());
+            self.subchannel_seen(sc.clone());
+        }
+        for ((_, pd), entry) in &services {
+            self.fig0_2(entry, *pd);
+            self.fig0_2(entry, *pd);
+        }
+        subchannels
     }
 
     fn fig0_2(&mut self, d: &[u8], pd: bool) {
@@ -508,6 +620,33 @@ impl FigParser {
         }
         self.apply_pending();
     }
+}
+
+/// An entry held with how often it came the same in a row: one more, or the new
+/// one once.
+fn count_same<T: PartialEq>(held: &mut (T, u8), new: T) {
+    if held.0 == new {
+        held.1 = held.1.saturating_add(1);
+    } else {
+        *held = (new, 1);
+    }
+}
+
+/// The entries of a FIG 0/2, each with its SId: the service and its components.
+fn fig0_2_entries(d: &[u8], pd: bool) -> Vec<(u32, Vec<u8>)> {
+    let sid_len = if pd { 4 } else { 2 };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + sid_len < d.len() {
+        let sid = if pd { u32be(d, i) } else { u16be(d, i) as u32 };
+        let end = i + sid_len + 1 + 2 * (d[i + sid_len] & 0x0F) as usize;
+        if end > d.len() {
+            break;
+        }
+        out.push((sid, d[i..end].to_vec()));
+        i = end;
+    }
+    out
 }
 
 /// The same service component in two FIG 0/2 entries: by sub-channel (stream
@@ -1356,6 +1495,106 @@ mod tests {
         v.extend_from_slice(&t);
         v.extend_from_slice(&[0xFF, 0x00]);
         v
+    }
+
+    /// FIG 0/0 announcing a reconfiguration: change flags, CIF count, occurrence change.
+    fn fig0_0_announcing(flags: u8, cif: u16, occurrence: u8) -> Vec<u8> {
+        vec![0x06, 0x00, 0x4D, 0x62, (flags << 6) | (cif / 250) as u8, (cif % 250) as u8, occurrence]
+    }
+
+    /// FIG 0/1 of one sub-channel of 96 kbps EEP 3-A (72 CU), of the next configuration if `next`.
+    fn fig0_1(next: bool, id: u8, start: u16) -> Vec<u8> {
+        vec![0x05, if next { 0x81 } else { 0x01 }, (id << 2) | (start >> 8) as u8, start as u8, 0x88, 72]
+    }
+
+    /// FIG 0/2 with one MP2 (`dabplus` false) or DAB+ service on `subch`, of the next configuration if `next`.
+    fn fig0_2_of(next: bool, sid: u16, subch: u8, dabplus: bool) -> Vec<u8> {
+        vec![
+            0x06,
+            if next { 0x82 } else { 0x02 },
+            (sid >> 8) as u8,
+            sid as u8,
+            0x01,
+            if dabplus { 0x3F } else { 0x00 },
+            (subch << 2) | 0x02,
+        ]
+    }
+
+    /// A reconfiguration announced in FIG 0/0 with its next configuration (C/N flag):
+    /// taken as announced when it came twice, the current configuration stays until
+    /// the switch, and at the switch (apply_next) the next one is the current one at
+    /// once, the moved sub-channel and the new codec together.
+    #[test]
+    fn an_announced_reconfiguration_switches_at_once() {
+        let mut p = FigParser::new();
+        let now = fib(&[fig0_0(), fig0_1(false, 1, 0), fig0_2_of(false, 0x1111, 1, false)]);
+        for _ in 0..3 {
+            p.parse_fib(&now);
+        }
+        let announced = fib(&[fig0_0_announcing(3, 1000, 10), fig0_1(true, 1, 72), fig0_2_of(true, 0x1111, 1, true)]);
+        p.parse_fib(&announced);
+        assert_eq!((p.announced, p.cif_count), (None, Some(1000)), "once is not enough");
+        p.parse_fib(&announced);
+        assert_eq!(p.announced, Some(Announcement { flags: 3, occurrence: 10 }));
+        assert_eq!(p.ensemble.subchannels[&1].start, 0);
+        assert!(!p.ensemble.services[&0x1111].components[0].is_dabplus());
+        let next = p.apply_next();
+        assert_eq!(next.iter().map(|s| (s.id, s.start)).collect::<Vec<_>>(), [(1, 72)]);
+        assert_eq!(p.ensemble.subchannels[&1].start, 72);
+        assert!(p.ensemble.services[&0x1111].components[0].is_dabplus());
+        // FIG 0/0 still carrying it after the switch: no second one
+        p.parse_fib(&announced);
+        p.parse_fib(&announced);
+        assert_eq!(p.announced, None);
+        // the current FIGs of the new configuration change nothing more
+        p.parse_fib(&fib(&[fig0_0(), fig0_1(false, 1, 72), fig0_2_of(false, 0x1111, 1, true)]));
+        assert_eq!(p.ensemble.subchannels[&1].start, 72);
+        assert!(p.ensemble.services[&0x1111].components[0].is_dabplus());
+    }
+
+    /// The next configuration grouped otherwise each time (ODR-DabMux fills each
+    /// FIB with what fits: FIG 0/1 with sub-channels 1 and 2, then 3 and 1, ...):
+    /// its entries are counted one by one.
+    #[test]
+    fn a_next_configuration_in_other_groupings_is_taken() {
+        let mut p = FigParser::new();
+        let now = fib(&[fig0_0(), fig0_1(false, 1, 0), fig0_1(false, 2, 72), fig0_1(false, 3, 144)]);
+        for _ in 0..3 {
+            p.parse_fib(&now);
+        }
+        let two = |a: (u8, u16), b: (u8, u16)| {
+            let (x, y) = (fig0_1(true, a.0, a.1), fig0_1(true, b.0, b.1));
+            // one FIG 0/1 with both entries
+            vec![0x09, 0x81, x[2], x[3], x[4], x[5], y[2], y[3], y[4], y[5]]
+        };
+        p.parse_fib(&fib(&[fig0_0_announcing(1, 0, 100), two((1, 300), (2, 372))]));
+        p.parse_fib(&fib(&[fig0_0_announcing(1, 4, 100), two((3, 444), (1, 300))]));
+        p.parse_fib(&fib(&[fig0_0_announcing(1, 8, 100), two((2, 372), (3, 444))]));
+        let next = p.apply_next();
+        assert_eq!(next.iter().map(|s| (s.id, s.start)).collect::<Vec<_>>(), [(1, 300), (2, 372), (3, 444)]);
+        assert_eq!(p.ensemble.subchannels.values().map(|s| s.start).collect::<Vec<_>>(), [300, 372, 444]);
+    }
+
+    /// A FIG of the next configuration seen once (a corrupted FIB that passed its
+    /// CRC) is not switched to; one recovered from earlier receptions sets no CIF count.
+    #[test]
+    fn a_next_configuration_seen_once_is_left_out() {
+        let mut p = FigParser::new();
+        let now = fib(&[fig0_0(), fig0_1(false, 1, 0), fig0_1(false, 2, 72)]);
+        for _ in 0..3 {
+            p.parse_fib(&now);
+        }
+        p.parse_fib(&fib(&[fig0_0_announcing(1, 20, 30), fig0_1(true, 1, 144)]));
+        p.parse_fib(&fib(&[fig0_0_announcing(1, 24, 30), fig0_1(true, 2, 300)]));
+        p.parse_fib(&fib(&[fig0_0_announcing(1, 28, 30), fig0_1(true, 2, 300)]));
+        assert_eq!(p.announced, Some(Announcement { flags: 1, occurrence: 30 }));
+        let next = p.apply_next();
+        assert_eq!(next.iter().map(|s| (s.id, s.start)).collect::<Vec<_>>(), [(2, 300)]);
+        assert_eq!((p.ensemble.subchannels[&1].start, p.ensemble.subchannels[&2].start), (0, 300));
+        p.cif_count = None;
+        p.recovered = true;
+        p.parse_fib(&fib(&[fig0_0_announcing(1, 40, 50)]));
+        assert_eq!(p.cif_count, None);
     }
 
     /// Linking changed on the multiplex as ODR-DabMux sends it (FIG0_6.cpp):

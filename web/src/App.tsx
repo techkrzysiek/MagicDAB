@@ -3,6 +3,7 @@ import {
   Headphones, Layers, CalendarClock, GalleryVerticalEnd, MapPinned, ScanSearch, AudioWaveform, SlidersHorizontal,
   Ellipsis, Volume2, VolumeX, ScrollText, Info as InfoIcon, LogIn, LogOut, Play, Square, Users, Radio, FileCode2, X, RadioReceiver, Link2,
   MessagesSquare, LockKeyhole, Activity, Keyboard, Gauge, History, Power, Antenna, AudioLines, Lock, LockOpen, Network,
+  Shuffle,
 } from 'lucide-react'
 import { useStore, type View } from './store'
 import { androidApp, desktop, desktopToken, installApk } from './desktop'
@@ -529,6 +530,39 @@ function LockChip() {
   )
 }
 
+/** A reconfiguration of the multiplex announced in its FIC: the seconds to
+ *  the switch, then for a minute the time it was done. */
+function ReconfigChip() {
+  const t = useT()
+  const r = useStore((s) => s.reconfig)
+  const [, force] = useState(0)
+  useEffect(() => {
+    if (!r) return
+    const i = setInterval(() => force((x) => x + 1), 500)
+    return () => clearInterval(i)
+  }, [r])
+  if (!r) return null
+  const now = Date.now()
+  const title = `${t('reconf_help')} ${t('reconf_' + r.flags)}`
+  if (r.doneAt === null) {
+    // (a switch not reported done: gone a while after its time)
+    if (r.switchAt === null || now > r.switchAt + 10000) return null
+    const s = Math.max(0, Math.ceil((r.switchAt - now) / 1000))
+    return (
+      <span className="reconf-chip soon" title={title}>
+        <Shuffle size={14} /> {t('reconf_in').replace('{n}', String(s))}
+      </span>
+    )
+  }
+  if (now > r.doneAt + 180000) return null
+  const at = new Date(r.doneAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  return (
+    <span className="reconf-chip" title={title}>
+      <Shuffle size={14} /> {t('reconf_done').replace('{time}', at)}
+    </span>
+  )
+}
+
 function StatusBar() {
   const t = useT()
   const signal = useStore((s) => s.signal)
@@ -550,6 +584,7 @@ function StatusBar() {
         {signalText(signal, t)}
       </span>
       <span className="ens-chip">{ensLabel}</span>
+      <ReconfigChip />
       <AntennaChip />
       <LockChip />
       <div className="center">

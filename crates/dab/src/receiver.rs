@@ -160,6 +160,14 @@ pub enum RxEvent {
     Signal(SignalInfo),
     /// The ensemble database changed (or was cleared after retuning).
     Ensemble(Arc<Ensemble>, Arc<HashMap<(u8, u32, u8), String>>),
+    /// A reconfiguration of the multiplex announced in its FIC (FIG 0/0): the
+    /// switch in `in_ms`, or done (`in_ms` None, with what changed at it, for
+    /// the log). `flags`: 1 the sub-channels change, 2 the services, 3 both.
+    Reconfig {
+        flags: u8,
+        in_ms: Option<u32>,
+        changes: Vec<String>,
+    },
     Time(DabTime),
     Tii {
         codes: Vec<TiiCode>,
@@ -391,6 +399,56 @@ impl SampleSource for QueueSource {
 }
 
 // ---------------------------------------------------------------------------
+
+/// The CIF (ours) of an announced switch: `occurrence` is the lower part of the
+/// CIF count (0..249: 6 s) of the first CIF of the next configuration; `count`
+/// is the CIF count of our CIF `at`.
+fn switch_cif(at: u64, count: u16, occurrence: u8) -> u64 {
+    at + (occurrence as u64 + 250 - (count % 250) as u64) % 250
+}
+
+/// What a reconfiguration changed, for the log: the sub-channels new or changed
+/// (with the stations on them), the stations new, on another sub-channel or with
+/// another audio coding. (What it took away goes later, when no longer signalled.)
+fn reconfig_changes(before: &Ensemble, after: &Ensemble) -> Vec<String> {
+    let name =
+        |e: &Ensemble, sid: u32| e.services.get(&sid).and_then(|s| s.label.as_ref()).map(|l| l.text.trim().to_string()).unwrap_or_default();
+    let users = |e: &Ensemble, id: u8| -> String {
+        let n: Vec<String> =
+            e.services.values().filter(|s| s.components.iter().any(|c| c.subch_id == Some(id))).map(|s| name(e, s.sid)).collect();
+        if n.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", n.join(", "))
+        }
+    };
+    let place = |sc: &Subchannel| format!("start {}, {} CU, {}, {} kbps", sc.start, sc.size, sc.protection_label, sc.bitrate);
+    let mut out = Vec::new();
+    for (id, sc) in &after.subchannels {
+        match before.subchannels.get(id) {
+            Some(old) if old == sc => {}
+            Some(old) => out.push(format!("SubCh {id}{}: {} -> {}", users(after, *id), place(old), place(sc))),
+            None => out.push(format!("SubCh {id}{} new: {}", users(after, *id), place(sc))),
+        }
+    }
+    let coding = |c: &crate::ensemble::Component| if c.is_dabplus() { "DAB+" } else { "DAB" };
+    for (sid, svc) in &after.services {
+        let Some(c) = svc.primary() else { continue };
+        match before.services.get(sid).and_then(|s| s.primary()) {
+            None => out.push(format!("{} ({sid:04X}) new", name(after, *sid))),
+            Some(o) => {
+                if o.subch_id != c.subch_id {
+                    let id = |v: Option<u8>| v.map(|v| v.to_string()).unwrap_or_else(|| "-".into());
+                    out.push(format!("{} ({sid:04X}): SubCh {} -> {}", name(after, *sid), id(o.subch_id), id(c.subch_id)));
+                }
+                if c.is_audio() && o.is_audio() && o.is_dabplus() != c.is_dabplus() {
+                    out.push(format!("{} ({sid:04X}): {} -> {}", name(after, *sid), coding(o), coding(c)));
+                }
+            }
+        }
+    }
+    out
+}
 
 /// The decoder of a service is still right for it: the same sub-channel, and the same
 /// codec. A station switching between MP2 and DAB+ keeps its sub-channel (same size and
@@ -761,6 +819,15 @@ struct Core {
     frame_counter: u64,
     /// CIFs received from an ETI / EDI stream.
     eti_cifs: u64,
+    /// CIFs received (4 a frame from the tuner, 1 an ETI frame): the clock of a
+    /// reconfiguration's switch.
+    cifs: u64,
+    /// The last CIF count of FIG 0/0 with the CIF it came in (`cifs`).
+    cif_map: Option<(u64, u16)>,
+    /// The CIF of an announced switch (`cifs`) and its change flags.
+    switch: Option<(u64, u8)>,
+    /// The multiplex as it was when the switch was announced (for the log).
+    reconf_before: Option<Ensemble>,
     service_events: Vec<ServiceEvent>,
     timing: Arc<Mutex<Timing>>,
     /// The ETI recording of the multiplex (etirec.rs) while one is wanted.
@@ -805,6 +872,9 @@ impl Core {
         self.fib_window.clear();
         self.frame_counter = 0;
         self.eti_cifs = 0;
+        self.cif_map = None;
+        self.switch = None;
+        self.reconf_before = None;
         let _ = self.events.send(RxEvent::Ensemble(Arc::new(Ensemble::default()), Arc::new(HashMap::new())));
         let _ = self.events.send(RxEvent::Retuned);
     }
@@ -1130,9 +1200,19 @@ impl FrameSink for Core {
         let mut spent = FrameTime::default();
         let started = Instant::now();
 
-        // FIC
+        // FIC (its FIB groups belong to the four CIFs of the frame, in order)
+        let base = self.cifs;
+        self.cifs += CIFS_PER_FRAME as u64;
         let figs = &mut self.figs;
-        let errs = self.fic.decode(&frame.fic, |fib| figs.parse_fib(fib));
+        let mut cif_seen = None;
+        let errs = self.fic.decode(&frame.fic, |block, fib| {
+            figs.recovered = block.is_none();
+            figs.parse_fib(fib);
+            if let (Some(b), Some(count)) = (block, figs.cif_count.take()) {
+                cif_seen = Some((base + b as u64, count));
+            }
+        });
+        self.figs.recovered = false;
         if std::env::var("OFDMDEBUG").is_ok() {
             eprintln!("FRAME {} fib_errors {}", self.frame_counter, errs);
         }
@@ -1140,6 +1220,7 @@ impl FrameSink for Core {
         if self.fib_window.len() > 11 {
             self.fib_window.pop_front();
         }
+        self.reconfiguration(cif_seen, base, CIFS_PER_FRAME as u64);
 
         self.after_fic();
         spent.fic = started.elapsed();
@@ -1153,13 +1234,16 @@ impl FrameSink for Core {
         // what the next frame needs demodulated: the sub-channels decoded
         // here, everything for an ETI recording
         let geometry = |d: &Option<SubchannelDecoder>| d.as_ref().map(|d| (d.subch.start as usize, d.subch.size as usize));
+        // (all of it for the frame of a reconfiguration's switch: the sub-channels
+        // are in their old place before it and in the new one from it)
+        let switching = self.switch.is_some_and(|(at, _)| at < self.cifs + CIFS_PER_FRAME as u64);
         self.msc_symbols.set(
             self.services
                 .iter()
                 .chain(self.background.iter())
                 .filter_map(|s| geometry(&s.subch))
                 .chain(self.packet_channels.iter().filter_map(|p| geometry(&p.subch))),
-            self.eti_rec.is_some(),
+            self.eti_rec.is_some() || switching,
         );
 
         // the ETI recording: the sub-channels nothing else decodes, then the
@@ -1305,17 +1389,25 @@ impl Core {
     fn eti_frame(&mut self, f: &EtiFrame) {
         self.handle_commands();
         self.eti_cifs += 1;
+        let base = self.cifs;
+        self.cifs += 1;
         let mut spent = FrameTime::default();
         let started = Instant::now();
         let figs = &mut self.figs;
+        let mut cif_seen = None;
         for fib in f.fic.chunks_exact(32) {
             self.fic.fib_total += 1;
             if crate::crc::check_crc16(fib) {
                 figs.parse_fib(&fib[..30]);
+                if let Some(count) = figs.cif_count.take() {
+                    cif_seen = Some((base, count));
+                }
             } else {
                 self.fic.fib_errors += 1;
             }
         }
+        // (the stream carries each sub-channel apart: only the database switches)
+        self.reconfiguration(cif_seen, base, 1);
         // one transmission frame (4 CIFs) per counter step, like the tuner
         if self.eti_cifs % 4 == 0 {
             self.frame_counter += 1;
@@ -1418,6 +1510,56 @@ impl Core {
             self.last_signal_sent = Instant::now();
             let _ = self.events.send(RxEvent::Signal(self.signal.clone()));
         }
+    }
+
+    /// An announced reconfiguration (FIG 0/0): its switch placed in our CIFs when
+    /// announced (`cif_seen`: a CIF count of this frame), carried out in the frame
+    /// of CIFs from `base` (`n` of them) that has it.
+    fn reconfiguration(&mut self, cif_seen: Option<(u64, u16)>, base: u64, n: u64) {
+        if cif_seen.is_some() {
+            self.cif_map = cif_seen;
+        }
+        if let (Some(a), Some((at, count))) = (self.figs.announced, self.cif_map) {
+            let switch = switch_cif(at, count, a.occurrence);
+            if self.switch.is_none_or(|(s, f)| s != switch || f != a.flags) {
+                let first = self.switch.is_none();
+                self.switch = Some((switch, a.flags));
+                if first {
+                    self.reconf_before = Some(self.figs.ensemble.clone());
+                    let in_ms = switch.saturating_sub(base) as u32 * 24;
+                    let _ = self.events.send(RxEvent::Reconfig { flags: a.flags, in_ms: Some(in_ms), changes: Vec::new() });
+                }
+            }
+        }
+        let Some((at, flags)) = self.switch else { return };
+        if at >= base + n {
+            return;
+        }
+        self.switch = None;
+        // (compared with the multiplex as announced: the FIBs of the frame of the
+        // switch may have brought the new configuration twice already)
+        let before = self.reconf_before.take().unwrap_or_else(|| self.figs.ensemble.clone());
+        let next = self.figs.apply_next();
+        let changes = reconfig_changes(&before, &self.figs.ensemble);
+        // a sub-channel only moved (the same size and protection) goes on in its
+        // decoder from the CIF of the switch: the time interleaving, the
+        // superframes and the sound go on without a gap. One changed otherwise
+        // gets a new decoder (update_services).
+        let from = at.saturating_sub(base) as usize;
+        let decoders = self
+            .services
+            .iter_mut()
+            .chain(self.background.iter_mut())
+            .filter_map(|s| s.subch.as_mut())
+            .chain(self.packet_channels.iter_mut().filter_map(|p| p.subch.as_mut()));
+        for d in decoders {
+            if let Some(sc) = next.iter().find(|sc| {
+                sc.id == d.subch.id && sc.start != d.subch.start && sc.size == d.subch.size && sc.protection == d.subch.protection
+            }) {
+                d.relocate(sc, from);
+            }
+        }
+        let _ = self.events.send(RxEvent::Reconfig { flags, in_ms: None, changes });
     }
 
     fn send_data_progress(&self) {
@@ -1538,6 +1680,10 @@ impl ReceiverHandle {
                     last_spectrum_sent: Instant::now(),
                     frame_counter: 0,
                     eti_cifs: 0,
+                    cifs: 0,
+                    cif_map: None,
+                    switch: None,
+                    reconf_before: None,
                     service_events: Vec::new(),
                     timing: tm,
                     eti_rec: None,
@@ -1627,6 +1773,58 @@ mod tests {
             last_stats: Instant::now(),
             xpad_progress: Vec::new(),
         }
+    }
+
+    /// What a reconfiguration changed, for the log: a sub-channel moved, a new one,
+    /// a station on another coding.
+    #[test]
+    fn the_changes_of_a_reconfiguration_are_told() {
+        use crate::ensemble::{Component, Label, Service};
+        let service = |sid: u32, label: &str, subch: u8, ctype: u8| Service {
+            sid,
+            label: Some(Label { text: label.into(), short: String::new() }),
+            components: vec![Component {
+                tmid: 0,
+                ctype,
+                subch_id: Some(subch),
+                scid: None,
+                scids: Some(0),
+                primary: true,
+                ca: false,
+                label: None,
+                language: None,
+                user_apps: Vec::new(),
+                packet_address: None,
+                dg_flag: false,
+            }],
+            ..Default::default()
+        };
+        let mut before = Ensemble::default();
+        before.subchannels.insert(1, subchannel(1, 96));
+        before.subchannels.insert(2, Subchannel { start: 72, ..subchannel(2, 96) });
+        before.services.insert(0x1111, service(0x1111, "Radio A", 1, 0));
+        before.services.insert(0x2222, service(0x2222, "Radio B", 2, 63));
+        let mut after = before.clone();
+        after.subchannels.insert(2, Subchannel { start: 144, ..subchannel(2, 96) });
+        after.subchannels.insert(3, Subchannel { start: 216, ..subchannel(3, 96) });
+        after.services.insert(0x1111, service(0x1111, "Radio A", 1, 63));
+        after.services.insert(0x3333, service(0x3333, "Radio C", 3, 63));
+        let told = reconfig_changes(&before, &after);
+        assert_eq!(told.len(), 4, "{told:?}");
+        assert!(told[0].starts_with("SubCh 2 (Radio B): start 72,") && told[0].contains("-> start 144,"), "{}", told[0]);
+        assert!(told[1].starts_with("SubCh 3 (Radio C) new: start 216,"), "{}", told[1]);
+        assert_eq!(told[2], "Radio A (1111): DAB -> DAB+");
+        assert_eq!(told[3], "Radio C (3333) new");
+    }
+
+    /// The switch of an announced reconfiguration in our CIFs, also across the
+    /// wrap of the lower part of the CIF count (249 -> 0).
+    #[test]
+    fn the_switch_is_placed_by_the_occurrence_change() {
+        assert_eq!(switch_cif(100, 1000, 10), 110);
+        assert_eq!(switch_cif(100, 1245, 5), 110);
+        assert_eq!(switch_cif(100, 4999, 249), 100);
+        assert_eq!(switch_cif(100, 4999, 0), 101);
     }
 
     /// A station that switches between MP2 and DAB+ keeps its sub-channel: its decoder is

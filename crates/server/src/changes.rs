@@ -49,7 +49,8 @@ struct Snapshot {
 #[serde(rename_all = "camelCase")]
 pub struct Change {
     /// serviceAdded, serviceRemoved, label, shortLabel, bitrate, protection, pty, codec,
-    /// userApps, ensembleLabel, capacity, linkAdded, linkRemoved, fiAdded, fiRemoved, oeAdded, oeRemoved
+    /// userApps, ensembleLabel, capacity, linkAdded, linkRemoved, fiAdded, fiRemoved, oeAdded, oeRemoved,
+    /// reconfig (announced in the FIC and switched to: the event has its time)
     pub kind: String,
     pub service: Option<String>,
     pub sid: Option<String>,
@@ -149,6 +150,9 @@ pub struct ChangeTracker {
     discord: Batch,
     /// The SI of the stations as known (sichanges.rs).
     si: crate::sichanges::SiTracker,
+    /// Reconfigurations announced in the FIC and switched to, by channel (unix
+    /// time of the switch): the next observation reports their changes at once.
+    reconfigured: HashMap<String, i64>,
 }
 
 /// A label of random bytes: two or more characters no station name has
@@ -244,7 +248,20 @@ impl ChangeTracker {
             fresh_until,
             discord,
             si: crate::sichanges::SiTracker::load(dir),
+            reconfigured: HashMap::new(),
         }
+    }
+
+    /// A reconfiguration announced in the FIC was switched to on `channel` at
+    /// `time` (unix): the next observation of it reports its changes at once, as
+    /// an event of that time (the multiplex said so itself: no partial reception).
+    pub fn reconfigured(&mut self, channel: &str, time: i64) {
+        self.reconfigured.insert(channel.to_string(), time);
+    }
+
+    /// A reconfiguration of `channel` not reported yet.
+    pub fn reconfig_pending(&self, channel: &str) -> bool {
+        self.reconfigured.contains_key(channel)
     }
 
     /// Hold an event for Discord: the changes of its multiplex go together
@@ -328,6 +345,9 @@ impl ChangeTracker {
             return None;
         }
         let key = format!("{channel}:{eid:04X}");
+        // (from 15 s after the switch, when what it took away is no longer
+        // signalled; one of a while ago is reported by the usual rules)
+        let announced = self.reconfigured.get(channel).copied().filter(|t| (15..600).contains(&(crate::servicelist::now() - t)));
         let mut new = snapshot_of(ens);
         // a service whose sub-channel is not known yet keeps the one it had: a packet
         // one waits for FIG 0/3, which a weak signal brings late (unknown is no change)
@@ -406,7 +426,9 @@ impl ChangeTracker {
         if !first {
             if let Some(o) = renumbered.as_ref().or_else(|| self.snapshots.get(&key)) {
                 let now = structure(&new);
-                if structure(o) != now {
+                if structure(o) != now && announced.is_some() {
+                    self.pending_structure.remove(&key);
+                } else if structure(o) != now {
                     match self.pending_structure.get(&key) {
                         Some((s, since)) if *s == now && since.elapsed() >= STRUCTURE_CONFIRM => {
                             self.pending_structure.remove(&key);
@@ -639,7 +661,14 @@ impl ChangeTracker {
         old.observations += 1;
         old.seen = crate::servicelist::now();
         self.save();
-        self.record(channel, ens, eid, changes, mute)
+        // the reconfiguration first, at its time (also with nothing else seen to change)
+        let mut time = None;
+        if let (Some(t), false) = (announced, first) {
+            self.reconfigured.remove(channel);
+            changes.insert(0, Change { kind: "reconfig".into(), service: None, sid: None, from: None, to: None });
+            time = Some(t);
+        }
+        self.record(channel, ens, eid, changes, mute, time)
     }
 
     /// The SI of stations of this multiplex as just received (spi.rs:
@@ -682,7 +711,7 @@ impl ChangeTracker {
                 to: Some(to),
             }));
         }
-        self.record(channel, ens, eid, changes, mute)
+        self.record(channel, ens, eid, changes, mute, None)
     }
 
     /// Changes of a multiplex as an event: in the log and the recent ones,
@@ -694,6 +723,7 @@ impl ChangeTracker {
         eid: u16,
         mut changes: Vec<Change>,
         mute: &crate::config::NotifyMute,
+        time: Option<i64>,
     ) -> Option<ChangeEvent> {
         // what the admin chose not to hear about (the state stays current)
         let ens_id = format!("{:02X}{eid:04X}", ens.ecc.unwrap_or(0));
@@ -705,7 +735,7 @@ impl ChangeTracker {
             return None;
         }
         let ev = ChangeEvent {
-            time: crate::servicelist::now(),
+            time: time.unwrap_or_else(crate::servicelist::now),
             channel: channel.to_string(),
             eid: ens_id,
             ensemble: ens.label.as_ref().map(|l| l.text.clone()).unwrap_or_default(),
@@ -1904,6 +1934,42 @@ mod tests {
         let ev = t.observe("11B", &more, true, &[], &mute).expect("a change");
         let rate = ev.changes.iter().find(|c| c.kind == "bitrate").expect("the bitrate");
         assert_eq!((rate.from.as_deref(), rate.to.as_deref()), (Some("48 kbps"), Some("64 kbps")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A reconfiguration announced in the FIC and switched to: its changes are
+    /// reported at once (not after STRUCTURE_CONFIRM), the mark first and the
+    /// event at the time of the switch; one without changes seen still has its event.
+    #[test]
+    fn an_announced_reconfiguration_is_reported_at_once() {
+        let (mut t, dir) = tracker();
+        let mute = crate::config::NotifyMute::default();
+        let full = ensemble(4);
+        t.observe("8B", &full, true, &[], &mute);
+        let mut more = full.clone();
+        more.subchannels.get_mut(&4).unwrap().bitrate = 64;
+        // (the first 15 s after the switch: what it took away may still be signalled)
+        let at = crate::servicelist::now() - 5;
+        t.reconfigured("8B", at);
+        assert!(t.observe("8B", &more, true, &[], &mute).is_none());
+        t.reconfigured("8B", at - 15);
+        assert!(t.reconfig_pending("8B"));
+        let ev = t.observe("8B", &more, true, &[], &mute).expect("at once");
+        assert_eq!(ev.time, at - 15);
+        assert_eq!(ev.changes[0].kind, "reconfig");
+        assert!(ev.changes.iter().any(|c| c.kind == "bitrate"));
+        assert!(!t.reconfig_pending("8B"));
+        // (without the announcement the next one waits as before)
+        let mut again = more.clone();
+        again.subchannels.get_mut(&4).unwrap().bitrate = 96;
+        assert!(t.observe("8B", &again, true, &[], &mute).is_none());
+        // announced, nothing seen to change: the mark alone
+        t.pending_structure.clear();
+        t.reconfigured("8B", crate::servicelist::now() - 20);
+        let ev = t.observe("8B", &more, true, &[], &mute).expect("the mark");
+        assert_eq!(ev.changes.iter().map(|c| c.kind.as_str()).collect::<Vec<_>>(), ["reconfig"]);
+        // (Discord has nothing to say about it alone)
+        assert!(discord_lines(&ev, &PL).is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -31,6 +31,9 @@ pub struct SubchannelDecoder {
     with_alternatives: bool,
     /// The soft bits of the last logical frames, if asked for (`set_keep_soft`).
     pub history: SoftHistory,
+    /// After a reconfiguration's switch (`relocate`): the CIFs still taken from
+    /// the old place, and that place (CU).
+    old_place: Option<(usize, u16)>,
 }
 
 /// Logical frames kept: a DAB+ superframe.
@@ -124,6 +127,7 @@ impl SubchannelDecoder {
             fixes: Vec::new(),
             with_alternatives: false,
             history: SoftHistory::new(info),
+            old_place: None,
         })
     }
 
@@ -154,9 +158,23 @@ impl SubchannelDecoder {
 
     /// Feed one CIF worth of soft bits (55296 values). Returns the decoded
     /// logical frame (bitrate * 3 bytes) once the deinterleaver is primed.
+    /// The sub-channel moved in a reconfiguration (same size and protection) to
+    /// `subch`: the next `after` CIFs are still taken from the old place, the
+    /// ones after from the new one, and the decoding goes on.
+    pub fn relocate(&mut self, subch: &Subchannel, after: usize) {
+        if after > 0 {
+            self.old_place = Some((after, self.subch.start));
+        }
+        self.subch = subch.clone();
+    }
+
     pub fn push_cif(&mut self, cif: &[i8]) -> Option<&[u8]> {
         debug_assert_eq!(cif.len(), CIF_BITS);
-        let start = self.subch.start as usize * CU_BITS;
+        let mut start = self.subch.start as usize * CU_BITS;
+        if let Some((left, old)) = self.old_place {
+            start = old as usize * CU_BITS;
+            self.old_place = (left > 1).then_some((left - 1, old));
+        }
         let n = self.subch.size as usize * CU_BITS;
         if start + n > cif.len() {
             return None;
@@ -200,5 +218,56 @@ impl SubchannelDecoder {
         }
         pack_bits(&self.bits, &mut self.out);
         Some(&self.out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::puncture::Protection;
+
+    /// A sub-channel moved in a reconfiguration (the same size and protection)
+    /// decodes on from its new place as if it had stayed: the time interleaving
+    /// is not started anew, every logical frame comes out as before.
+    #[test]
+    fn a_moved_sub_channel_decodes_on() {
+        let sc = Subchannel {
+            id: 1,
+            start: 0,
+            size: 72,
+            protection: Protection::Eep { option: 0, level: 2 },
+            bitrate: 96,
+            protection_label: "EEP 3-A".into(),
+            code_rate: String::new(),
+            fec_scheme: 0,
+        };
+        let mut stayed = SubchannelDecoder::new(&sc).unwrap();
+        let mut moved = SubchannelDecoder::new(&sc).unwrap();
+        let n = sc.size as usize * CU_BITS;
+        let mut seed = 12345u32;
+        let mut decoded = 0;
+        for cif in 0..40 {
+            let bits: Vec<i8> = (0..n)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    (seed >> 16) as i8
+                })
+                .collect();
+            let mut here = vec![0i8; CIF_BITS];
+            here[..n].copy_from_slice(&bits);
+            // the switch at CIF 20, announced in the frame of CIFs 18..21
+            let place = if cif < 20 { 0 } else { 300 * CU_BITS };
+            let mut there = vec![0i8; CIF_BITS];
+            there[place..place + n].copy_from_slice(&bits);
+            if cif == 18 {
+                moved.relocate(&Subchannel { start: 300, ..sc.clone() }, 2);
+            }
+            let a = stayed.push_cif(&here).map(|d| d.to_vec());
+            let b = moved.push_cif(&there).map(|d| d.to_vec());
+            assert_eq!(a, b, "CIF {cif}");
+            decoded += a.is_some() as u32;
+        }
+        assert_eq!(decoded, 40 - 16);
+        assert_eq!(moved.subch.start, 300);
     }
 }

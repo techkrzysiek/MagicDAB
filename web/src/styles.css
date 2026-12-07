@@ -455,6 +455,19 @@ a {
   max-width: 30vw;
 }
 
+.statusbar .reconf-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.statusbar .reconf-chip.soon {
+  color: var(--warning, #e0a33a);
+}
+
 .statusbar .antenna-chip {
   display: inline-flex;
   align-items: center;
