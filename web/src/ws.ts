@@ -623,9 +623,10 @@ export function connect() {
     const tunePw = sessionGet('magicdab.tunepw')
     if (tuneSession) send({ type: 'tuneLogin', session: tuneSession, auto: true })
     else if (tunePw) send({ type: 'tuneLogin', password: tunePw, auto: true })
-    // a listener on a multiplex of its own goes back to it (if the server still lets it)
+    // a listener on a multiplex of its own goes back to it (if the server still lets it;
+    // an admin has one too where there is no tuner to move, e.g. an EDI/ETI server)
     // (auto: restored, not an action of the listener)
-    const own = s.state?.slot && !s.admin ? s.state.channel : null
+    const own = s.state?.slot ? s.state.channel : null
     if (s.selected) send({ type: 'select', sid: s.selected.sid, scids: s.selected.scids, auto: true, ...(own ? { channel: own, rejoin: true } : {}) })
     else if (own) send({ type: 'tune', channel: own, rejoin: true, auto: true })
     if (s.audioEnabled) {
