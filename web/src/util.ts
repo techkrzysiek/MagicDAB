@@ -274,6 +274,12 @@ export function clockTime(ts: number, mark = true): string {
   return `${pad2(p.h)}:${pad2(p.mi)}:${pad2(p.s)}${mark ? utcMark() : ''}`
 }
 
+/** Day, month and clock time of a unix timestamp (06.12 14:05:09). */
+export function dayClockTime(ts: number): string {
+  const p = parts(ts)
+  return `${pad2(p.d)}.${pad2(p.mo)} ${pad2(p.h)}:${pad2(p.mi)}:${pad2(p.s)}`
+}
+
 /** Date and time of a unix timestamp (06.12.2026 14:05:09). */
 export function dateTime(ts: number): string {
   const p = parts(ts)

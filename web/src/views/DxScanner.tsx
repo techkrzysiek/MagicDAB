@@ -3,7 +3,7 @@ import L from 'leaflet'
 import { useStore, useChannelAllowed, fixedChannelOf, load, save } from '../store'
 import { useT } from '../i18n'
 import { send } from '../ws'
-import { channelOrder, clockTime, downloadText, kw, mhz, utcMark } from '../util'
+import { channelOrder, dayClockTime, downloadText, kw, mhz, utcMark } from '../util'
 import { Flag, esc, useDismiss } from '../components/common'
 import type { DxResult } from '../types'
 
@@ -330,7 +330,8 @@ export default function DxScanner() {
                       setMenu({ x: e.clientX, y: e.clientY, i })
                     }}
                   >
-                    <td>{clockTime(r.time, false)}</td>
+                    {/* (with the day: a scan may run over midnight and for days) */}
+                    <td style={{ whiteSpace: 'nowrap' }}>{dayClockTime(r.time)}</td>
                     <td>{r.channel}</td>
                     <td>{mhz(r.frequency)}</td>
                     <td>
