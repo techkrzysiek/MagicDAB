@@ -233,6 +233,9 @@ pub struct AudioDecoder {
     pub record: bool,
     /// Only PAD (DLS, slideshow) is decoded, no audio (background decoding).
     pub pad_only: bool,
+    /// The format to be told again with the next sound (restart_frames: the
+    /// bitrate the listeners see comes with it).
+    announce_format: bool,
 }
 
 /// The audio of a DAB+ superframe header.
@@ -283,6 +286,7 @@ impl AudioDecoder {
             since_lost: u32::MAX,
             record: false,
             pad_only: false,
+            announce_format: false,
         };
         // MOT slideshow is almost always carried with X-PAD AppTy 12
         d.register_xpad_app(12);
@@ -297,6 +301,19 @@ impl AudioDecoder {
             d.set_extended_header_len(extended_header_len);
             self.journaline.push((app_type, d));
         }
+    }
+
+    /// The station's sub-channel changed (a reconfiguration: another bitrate,
+    /// protection or place): its frames start anew, the decoder of the sound
+    /// goes on. A fresh decoder would mute its first two access units (about
+    /// 40 ms of silence heard at every reconfiguration, 08.12); this one keeps
+    /// its AAC decoder while the format stays, so the sound carries on.
+    pub fn restart_frames(&mut self, bitrate: u16) {
+        match &mut self.kind {
+            Kind::DabPlus { sf, .. } => *sf = SuperframeDecoder::new(bitrate),
+            Kind::Mp2 { buf, .. } => buf.clear(),
+        }
+        self.announce_format = true;
     }
 
     pub fn register_xpad_app(&mut self, app_type: u8) {
@@ -592,6 +609,10 @@ impl AudioDecoder {
             if let Some(f) = new_format {
                 self.format = aac_format(&f);
                 out.push(ServiceEvent::Format(self.format.clone()));
+                self.announce_format = false;
+            } else if self.announce_format {
+                self.announce_format = false;
+                out.push(ServiceEvent::Format(self.format.clone()));
             }
             // (a superframe is 120 ms)
             let samples = fmt.sample_rate() as usize * 120 / 1000 / fmt.num_aus();
@@ -723,7 +744,8 @@ impl AudioDecoder {
                         ps: false,
                         stereo: info.channels == 2,
                     };
-                    if fmt != self.format {
+                    if fmt != self.format || self.announce_format {
+                        self.announce_format = false;
                         self.format = fmt.clone();
                         out.push(ServiceEvent::Format(fmt));
                     }

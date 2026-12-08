@@ -985,7 +985,18 @@ impl Core {
                     continue;
                 }
             }
-            let mut audio = AudioDecoder::new(dabplus, sc.bitrate);
+            // the station on a changed sub-channel (a reconfiguration) goes on
+            // in its decoder of the sound, of the same codec (AudioDecoder::
+            // restart_frames); else a new one
+            let kept = existing.and_then(|s| s.audio.take()).filter(|a| a.is_dabplus() == dabplus && !a.pad_only);
+            let existing = self.services.iter_mut().find(|s| s.key == key);
+            let mut audio = match kept {
+                Some(mut a) => {
+                    a.restart_frames(sc.bitrate);
+                    a
+                }
+                None => AudioDecoder::new(dabplus, sc.bitrate),
+            };
             audio.record = self.recording.contains(&key);
             for ua in &comp.user_apps {
                 if let Some(t) = ua.xpad_app_type {
