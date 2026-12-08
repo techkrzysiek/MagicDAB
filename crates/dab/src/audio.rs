@@ -341,6 +341,12 @@ impl AudioDecoder {
         self.announce_format = true;
     }
 
+    /// Its format to the listeners again with the next sound (the bitrate of
+    /// its sub-channel changed).
+    pub fn announce(&mut self) {
+        self.announce_format = true;
+    }
+
     pub fn register_xpad_app(&mut self, app_type: u8) {
         if !self.mot.iter().any(|(a, _)| *a == app_type) {
             self.pad.register_app(app_type);

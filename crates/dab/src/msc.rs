@@ -12,6 +12,8 @@ const INTERLEAVE_MAP: [usize; 16] = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 
 pub struct SubchannelDecoder {
     pub subch: Subchannel,
     pattern: Pattern,
+    /// The soft bits of the last 16 CIFs, each as long as the sub-channel was
+    /// in its CIF (a reconfiguration may have changed its size since).
     buffers: Vec<Vec<i8>>,
     index: usize,
     filled: usize,
@@ -31,10 +33,31 @@ pub struct SubchannelDecoder {
     with_alternatives: bool,
     /// The soft bits of the last logical frames, if asked for (`set_keep_soft`).
     pub history: SoftHistory,
-    /// After a reconfiguration's switch (`relocate`): the CIFs still taken from
-    /// the old place, and that place (CU).
-    old_place: Option<(usize, u16)>,
+    /// After a reconfiguration's switch (`relocate`, `reconfigure`): the CIFs
+    /// still taken from the old place, and that place and size (CU).
+    old_place: Option<(usize, u16, u16)>,
+    /// After a reconfiguration's switch (`reconfigure`): the CIFs still put out
+    /// as codewords of the old form, and the form after them.
+    next_form: Option<(usize, Form)>,
 }
+
+/// What a codeword is: the puncturing (size and protection) and the energy
+/// dispersal of its bitrate.
+struct Form {
+    pattern: Pattern,
+    prbs: Vec<u8>,
+    info: usize,
+    /// Its bits in the CIFs (the sub-channel's capacity units).
+    bits: usize,
+}
+
+/// The CIFs of time interleaving: a codeword comes out of the deinterleaver
+/// 16 CIFs after its first bits went in.
+const INTERLEAVED_CIFS: usize = 16;
+/// A sub-channel that shrinks where it is sends its new, shorter codewords
+/// 15 CIFs before the change (EN 300 401 annex D, case e), in the capacity
+/// units it keeps: they are complete in the CIF after the change.
+const EARLY_CIFS: usize = 15;
 
 /// Logical frames kept: a DAB+ superframe.
 const SOFT_KEPT: usize = 5;
@@ -128,6 +151,7 @@ impl SubchannelDecoder {
             with_alternatives: false,
             history: SoftHistory::new(info),
             old_place: None,
+            next_form: None,
         })
     }
 
@@ -163,27 +187,71 @@ impl SubchannelDecoder {
     /// ones after from the new one, and the decoding goes on.
     pub fn relocate(&mut self, subch: &Subchannel, after: usize) {
         if after > 0 {
-            self.old_place = Some((after, self.subch.start));
+            self.old_place = Some((after, self.subch.start, self.subch.size));
         }
         self.subch = subch.clone();
     }
 
+    /// The sub-channel changed in a reconfiguration (size, protection, and
+    /// maybe place) to `subch`, its time interleaving going on as the
+    /// transmitter's does (EN 300 401 clause 12, annex D): its bits come from
+    /// the old place for `after` more CIFs and from the new one after them;
+    /// the codewords of before the change come out of the deinterleaver for
+    /// 16 CIFs more, from their bits in both, unless the sub-channel shrinks
+    /// in place: then the new ones began 15 CIFs before the change (annex D,
+    /// case e). False when the new form cannot be decoded (a new decoder then).
+    pub fn reconfigure(&mut self, subch: &Subchannel, after: usize) -> bool {
+        let Some(pattern) = subchannel_pattern(subch.protection, subch.size, subch.bitrate) else { return false };
+        let info = pattern.info_bits();
+        let early = subch.start == self.subch.start && subch.size < self.subch.size;
+        let later = if early { after + INTERLEAVED_CIFS - EARLY_CIFS } else { after + INTERLEAVED_CIFS };
+        self.old_place = (after > 0).then_some((after, self.subch.start, self.subch.size));
+        self.next_form = Some((later, Form { pattern, prbs: prbs(info), info, bits: subch.size as usize * CU_BITS }));
+        self.subch = subch.clone();
+        true
+    }
+
+    /// The codewords of the new form from now on.
+    fn take_form(&mut self, form: Form) {
+        self.deinterleaved.resize(form.bits, 0);
+        self.pattern = form.pattern;
+        self.prbs = form.prbs;
+        let on = self.history.on;
+        self.history = SoftHistory::new(form.info);
+        self.history.on = on;
+    }
+
     pub fn push_cif(&mut self, cif: &[i8]) -> Option<&[u8]> {
         debug_assert_eq!(cif.len(), CIF_BITS);
-        let mut start = self.subch.start as usize * CU_BITS;
-        if let Some((left, old)) = self.old_place {
-            start = old as usize * CU_BITS;
-            self.old_place = (left > 1).then_some((left - 1, old));
+        let (mut start, mut size) = (self.subch.start, self.subch.size);
+        if let Some((left, old, old_size)) = self.old_place {
+            (start, size) = (old, old_size);
+            self.old_place = (left > 1).then_some((left - 1, old, old_size));
         }
-        let n = self.subch.size as usize * CU_BITS;
+        match self.next_form.take() {
+            Some((0, form)) => self.take_form(form),
+            Some((left, form)) => self.next_form = Some((left - 1, form)),
+            None => {}
+        }
+        let (start, n) = (start as usize * CU_BITS, size as usize * CU_BITS);
         if start + n > cif.len() {
             return None;
         }
         let input = &cif[start..start + n];
-        for i in 0..n {
-            self.deinterleaved[i] = self.buffers[(self.index + INTERLEAVE_MAP[i & 15]) & 15][i];
+        let out = self.deinterleaved.len();
+        if self.buffers.iter().all(|b| b.len() >= out) {
+            for i in 0..out {
+                self.deinterleaved[i] = self.buffers[(self.index + INTERLEAVE_MAP[i & 15]) & 15][i];
+            }
+        } else {
+            // (across a change of size: bits a CIF did not carry are erasures)
+            for i in 0..out {
+                self.deinterleaved[i] = self.buffers[(self.index + INTERLEAVE_MAP[i & 15]) & 15].get(i).copied().unwrap_or(0);
+            }
         }
-        self.buffers[self.index].copy_from_slice(input);
+        let slot = &mut self.buffers[self.index];
+        slot.clear();
+        slot.extend_from_slice(input);
         self.index = (self.index + 1) & 15;
         if self.filled < 16 {
             self.filled += 1;
@@ -269,5 +337,72 @@ mod tests {
         }
         assert_eq!(decoded, 40 - 16);
         assert_eq!(moved.subch.start, 300);
+    }
+
+    fn eep3a(start: u16, bitrate: u16) -> Subchannel {
+        Subchannel {
+            id: 1,
+            start,
+            size: bitrate / 8 * 6,
+            protection: Protection::Eep { option: 0, level: 2 },
+            bitrate,
+            protection_label: "EEP 3-A".into(),
+            code_rate: String::new(),
+            fec_scheme: 0,
+        }
+    }
+
+    /// Logical frame `k` of a bitrate, coded as on air (energy dispersal,
+    /// convolutional code, puncturing).
+    fn coded(k: usize, sc: &Subchannel) -> (Vec<u8>, Vec<u8>) {
+        let bytes: Vec<u8> = (0..sc.bitrate as usize * 3).map(|i| (k * 7 + i * 13) as u8).collect();
+        let pattern = subchannel_pattern(sc.protection, sc.size, sc.bitrate).unwrap();
+        let bits: Vec<u8> =
+            bytes.iter().flat_map(|b| (0..8).rev().map(move |i| (b >> i) & 1)).zip(prbs(pattern.info_bits())).map(|(b, p)| b ^ p).collect();
+        let code: Vec<u8> = crate::viterbi::encode(&bits).iter().zip(&pattern.keep).filter(|(_, &k)| k).map(|(&c, _)| c).collect();
+        assert_eq!(code.len(), sc.size as usize * CU_BITS);
+        (bytes, code)
+    }
+
+    /// A transmitter that keeps the time interleaving of the sub-channel across
+    /// a change at CIF `switch` (EN 300 401 clause 12: bit i of CIF r is bit i
+    /// of the codeword of CIF r - delay(i), or 0 where that one is shorter),
+    /// its codewords of the new form from CIF `new_from`; a receiver told of
+    /// the change in the frame of four CIFs with the switch. Every logical
+    /// frame comes out, of its own form.
+    fn goes_on(before: Subchannel, after: Subchannel, new_from: usize) {
+        let switch = 42;
+        let form = |k: usize| if k >= new_from { &after } else { &before };
+        let frames: Vec<(Vec<u8>, Vec<u8>)> = (0..80).map(|k| coded(k, form(k))).collect();
+        let mut dec = SubchannelDecoder::new(&before).unwrap();
+        for t in 0..80 {
+            if t == switch / 4 * 4 {
+                assert!(dec.reconfigure(&after, switch - t));
+            }
+            let place = if t >= switch { &after } else { &before };
+            let mut cif = vec![0i8; CIF_BITS];
+            let start = place.start as usize * CU_BITS;
+            for i in 0..place.size.max(before.size) as usize * CU_BITS {
+                let d = INTERLEAVE_MAP[i & 15];
+                if let Some(b) = t.checked_sub(d).and_then(|k| frames[k].1.get(i)) {
+                    cif[start + i] = if *b == 1 { -64 } else { 64 };
+                }
+            }
+            let out = dec.push_cif(&cif).map(|d| d.to_vec());
+            if t >= 16 {
+                assert_eq!(out.as_deref(), Some(frames[t - 16].0.as_slice()), "CIF {t}: logical frame {}", t - 16);
+            }
+        }
+    }
+
+    #[test]
+    fn a_sub_channel_that_shrinks_in_place_decodes_on() {
+        // (its new codewords 15 CIFs before the change, annex D case e)
+        goes_on(eep3a(100, 96), eep3a(100, 64), 42 - 15);
+    }
+
+    #[test]
+    fn a_sub_channel_that_grows_and_moves_decodes_on() {
+        goes_on(eep3a(100, 64), eep3a(300, 96), 42);
     }
 }

@@ -1001,6 +1001,14 @@ impl Core {
                 None => true,
             };
             if !needs_new {
+                // (its sub-channel changed and goes on in its decoder: the
+                // bitrate to the listeners)
+                if let Some(s) = existing.filter(|s| s.bitrate != sc.bitrate) {
+                    s.bitrate = sc.bitrate;
+                    if let Some(a) = s.audio.as_mut() {
+                        a.announce();
+                    }
+                }
                 continue;
             }
             // the decoder of the background for it: its sub-channel is
@@ -1603,8 +1611,11 @@ impl Core {
         let changes = reconfig_changes(&before, &self.figs.ensemble);
         // a sub-channel only moved (the same size and protection) goes on in its
         // decoder from the CIF of the switch: the time interleaving, the
-        // superframes and the sound go on without a gap. One changed otherwise
-        // gets a new decoder (update_services).
+        // superframes and the sound go on without a gap. One of another size or
+        // protection goes on in it too, its time interleaving going on as the
+        // transmitter's (msc.rs `reconfigure`); the decoder of its sound
+        // follows the size of the codewords (AudioDecoder::push). One that
+        // cannot gets a new decoder (update_services).
         let from = at.saturating_sub(base) as usize;
         let decoders = self
             .services
@@ -1613,12 +1624,18 @@ impl Core {
             .filter_map(|s| s.subch.as_mut())
             .chain(self.packet_channels.iter_mut().filter_map(|p| p.subch.as_mut()));
         for d in decoders {
-            if let Some(sc) = next.iter().find(|sc| {
-                sc.id == d.subch.id && sc.start != d.subch.start && sc.size == d.subch.size && sc.protection == d.subch.protection
-            }) {
+            let Some(sc) = next.iter().find(|sc| sc.id == d.subch.id) else { continue };
+            let (same_place, same_form) = (sc.start == d.subch.start, sc.size == d.subch.size && sc.protection == d.subch.protection);
+            if same_form && !same_place {
                 d.relocate(sc, from);
+            } else if !same_form {
+                d.reconfigure(sc, from);
             }
         }
+        // the services follow in this frame (update_services), not after the
+        // wait between two updates of the multiplex: in the 0.3 s a decoder of
+        // the old sub-channel went on reading the new one
+        self.last_revision = u64::MAX;
         let _ = self.events.send(RxEvent::Reconfig { flags, in_ms: None, changes });
     }
 

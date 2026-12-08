@@ -235,6 +235,17 @@ fn main() {
                 RxEvent::AudioFormat { key, format, .. } => {
                     formats.insert(key.sid, format);
                 }
+                RxEvent::Reconfig { flags, in_ms, changes } => {
+                    let frames = last_signal.as_ref().map(|s: &magicdab_dab::receiver::SignalInfo| s.frames).unwrap_or(0);
+                    match in_ms {
+                        Some(ms) => println!("frame {frames}: reconfiguration announced (flags {flags}) in {ms} ms"),
+                        None => println!(
+                            "frame {frames} ({:.2} s of signal): reconfiguration done: {}",
+                            frames as f64 * 0.096,
+                            changes.join("; ")
+                        ),
+                    }
+                }
                 RxEvent::Stats { key, stats: s, frame } => {
                     // (every 10 frames: the first access unit within a second)
                     if s.au_ok > 0 {
