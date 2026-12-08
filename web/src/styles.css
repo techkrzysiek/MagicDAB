@@ -2018,7 +2018,6 @@ input[type='range'] {
 
 .cu-map {
   margin-top: 10px;
-  padding: 12px 16px 26px;
 }
 
 .cu-head {
@@ -2080,7 +2079,9 @@ input[type='range'] {
 
 .cu-scale {
   position: relative;
-  height: 0;
+  height: 14px;
+  margin-top: 5px;
+  line-height: 14px;
   font-size: 11px;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
@@ -2088,7 +2089,8 @@ input[type='range'] {
 
 .cu-scale span {
   position: absolute;
-  top: 4px;
+  top: 0;
+  white-space: nowrap;
   transform: translateX(-50%);
 }
 
