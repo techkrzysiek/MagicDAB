@@ -466,6 +466,37 @@ struct ActiveService {
     last_stats: Instant,
     /// X-PAD reception progress last reported.
     xpad_progress: Vec<(u8, crate::mot::ObjectProgress)>,
+    /// CIFs in a row that brought no sound (ActiveService::keep_time).
+    dry: u32,
+}
+
+/// CIFs in a row without sound from a station that played, past which the
+/// sound goes on bridged (ActiveService::keep_time): DAB+ brings a superframe's
+/// sound every fifth CIF, MP2 at 24 kHz every second one.
+const DRY_DABPLUS: u32 = 5;
+const DRY_MP2: u32 = 2;
+/// At most 2 s bridged; a longer loss leaves the players to run dry as before.
+const BRIDGE_CIFS: u32 = 84;
+/// Sound of one CIF (24 ms) at the output rate.
+const CIF_OUTPUT_FRAMES: usize = crate::audio::OUTPUT_RATE as usize * 24 / 1000;
+
+/// After a CIF of a station listened to (`dry`: its count of CIFs without
+/// sound; `sound`: whether this one brought any). A station without sound for
+/// longer than its usual wait (a sub-channel out of the stream or new at a
+/// reconfiguration, time interleaving to fill, superframes lost) gets its
+/// sound going on faded out, then silence, a CIF at a time: the players'
+/// buffers keep their level, no re-buffering when the sound comes back (it
+/// fades in).
+fn keep_time(dry: &mut u32, audio: &mut AudioDecoder, sound: bool, events: &mut Vec<ServiceEvent>) {
+    if sound {
+        *dry = 0;
+        return;
+    }
+    *dry = dry.saturating_add(1);
+    let wait = if audio.is_dabplus() { DRY_DABPLUS } else { DRY_MP2 };
+    if audio.has_played() && *dry > wait && *dry <= wait + BRIDGE_CIFS {
+        audio.bridge(CIF_OUTPUT_FRAMES, events);
+    }
 }
 
 impl ActiveService {
@@ -497,28 +528,32 @@ impl ActiveService {
             let data = dec.push_cif(cif).map(|d| d.to_vec());
             let t2 = Instant::now();
             took.channel += t2 - t;
-            if let Some(data) = data {
+            if let Some(data) = &data {
                 audio.push_soft(
-                    &data,
+                    data,
                     margins.then_some(dec.margins.as_slice()),
                     list.then_some(dec.fixes.as_slice()),
                     again.then_some(&mut dec.history),
                     &mut events,
                 );
-                for ev in events.drain(..) {
-                    let key = self.key;
-                    let e = match ev {
-                        ServiceEvent::Audio(pcm) => RxEvent::Audio { key, pcm },
-                        ServiceEvent::Encoded { data, aac } => RxEvent::Encoded { key, data, aac },
-                        ServiceEvent::Format(format) => RxEvent::AudioFormat { key, format, bitrate: self.bitrate },
-                        ServiceEvent::Label(label) => RxEvent::Label { key, label },
-                        ServiceEvent::XpadObject { app_type, object } => RxEvent::XpadObject { key, app_type, object },
-                        ServiceEvent::Journaline { objects, removed } => {
-                            RxEvent::Journaline { sid: key.sid, scids: key.scids, objects, removed }
-                        }
-                    };
-                    let _ = pass.events.send(e);
-                }
+            }
+            let sound = events.iter().any(|e| matches!(e, ServiceEvent::Audio(_)));
+            keep_time(&mut self.dry, audio, sound, &mut events);
+            for ev in events.drain(..) {
+                let key = self.key;
+                let e = match ev {
+                    ServiceEvent::Audio(pcm) => RxEvent::Audio { key, pcm },
+                    ServiceEvent::Encoded { data, aac } => RxEvent::Encoded { key, data, aac },
+                    ServiceEvent::Format(format) => RxEvent::AudioFormat { key, format, bitrate: self.bitrate },
+                    ServiceEvent::Label(label) => RxEvent::Label { key, label },
+                    ServiceEvent::XpadObject { app_type, object } => RxEvent::XpadObject { key, app_type, object },
+                    ServiceEvent::Journaline { objects, removed } => {
+                        RxEvent::Journaline { sid: key.sid, scids: key.scids, objects, removed }
+                    }
+                };
+                let _ = pass.events.send(e);
+            }
+            if let Some(data) = data {
                 if pass.record {
                     took.data.push((c, self.subch_id, data));
                 }
@@ -987,15 +1022,23 @@ impl Core {
             }
             // the station on a changed sub-channel (a reconfiguration) goes on
             // in its decoder of the sound, of the same codec (AudioDecoder::
-            // restart_frames); else a new one
-            let kept = existing.and_then(|s| s.audio.take()).filter(|a| a.is_dabplus() == dabplus && !a.pad_only);
+            // restart_frames); a new one of another codec goes on from the
+            // sound of the one before (AudioDecoder::go_on_from)
+            let dry = existing.as_ref().map_or(0, |s| s.dry);
+            let before = existing.and_then(|s| s.audio.take());
             let existing = self.services.iter_mut().find(|s| s.key == key);
-            let mut audio = match kept {
-                Some(mut a) => {
+            let mut audio = match before {
+                Some(mut a) if a.is_dabplus() == dabplus && !a.pad_only => {
                     a.restart_frames(sc.bitrate);
                     a
                 }
-                None => AudioDecoder::new(dabplus, sc.bitrate),
+                before => {
+                    let mut a = AudioDecoder::new(dabplus, sc.bitrate);
+                    if let Some(mut b) = before.filter(|b| !b.pad_only) {
+                        a.go_on_from(&mut b);
+                    }
+                    a
+                }
             };
             audio.record = self.recording.contains(&key);
             for ua in &comp.user_apps {
@@ -1015,6 +1058,7 @@ impl Core {
                 bitrate: sc.bitrate,
                 last_stats: Instant::now(),
                 xpad_progress: Vec::new(),
+                dry,
             };
             match existing {
                 Some(s) => *s = entry,
@@ -1092,6 +1136,7 @@ impl Core {
                 bitrate: sc.bitrate,
                 last_stats: Instant::now(),
                 xpad_progress: Vec::new(),
+                dry: 0,
             });
         }
     }
@@ -1433,23 +1478,27 @@ impl Core {
         for svc in self.services.iter_mut() {
             let Some(audio) = svc.audio.as_mut() else { continue };
             let t = Instant::now();
+            self.service_events.clear();
+            // (a sub-channel out of the stream for a while, as at a change of
+            // codec: no data, the time kept by keep_time)
             if let Some(data) = stream(svc.subch_id) {
-                self.service_events.clear();
                 audio.push(data, &mut self.service_events);
-                for ev in self.service_events.drain(..) {
-                    let key = svc.key;
-                    let e = match ev {
-                        ServiceEvent::Audio(pcm) => RxEvent::Audio { key, pcm },
-                        ServiceEvent::Encoded { data, aac } => RxEvent::Encoded { key, data, aac },
-                        ServiceEvent::Format(format) => RxEvent::AudioFormat { key, format, bitrate: svc.bitrate },
-                        ServiceEvent::Label(label) => RxEvent::Label { key, label },
-                        ServiceEvent::XpadObject { app_type, object } => RxEvent::XpadObject { key, app_type, object },
-                        ServiceEvent::Journaline { objects, removed } => {
-                            RxEvent::Journaline { sid: key.sid, scids: key.scids, objects, removed }
-                        }
-                    };
-                    let _ = self.events.send(e);
-                }
+            }
+            let sound = self.service_events.iter().any(|e| matches!(e, ServiceEvent::Audio(_)));
+            keep_time(&mut svc.dry, audio, sound, &mut self.service_events);
+            for ev in self.service_events.drain(..) {
+                let key = svc.key;
+                let e = match ev {
+                    ServiceEvent::Audio(pcm) => RxEvent::Audio { key, pcm },
+                    ServiceEvent::Encoded { data, aac } => RxEvent::Encoded { key, data, aac },
+                    ServiceEvent::Format(format) => RxEvent::AudioFormat { key, format, bitrate: svc.bitrate },
+                    ServiceEvent::Label(label) => RxEvent::Label { key, label },
+                    ServiceEvent::XpadObject { app_type, object } => RxEvent::XpadObject { key, app_type, object },
+                    ServiceEvent::Journaline { objects, removed } => {
+                        RxEvent::Journaline { sid: key.sid, scids: key.scids, objects, removed }
+                    }
+                };
+                let _ = self.events.send(e);
             }
             // (the stream brings the subchannels decoded already)
             spent.services.push((svc.key, Duration::ZERO, t.elapsed()));
@@ -1783,6 +1832,7 @@ mod tests {
             bitrate: sc.bitrate,
             last_stats: Instant::now(),
             xpad_progress: Vec::new(),
+            dry: 0,
         }
     }
 

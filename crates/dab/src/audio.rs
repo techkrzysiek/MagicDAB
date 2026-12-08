@@ -45,6 +45,12 @@ const WHISTLE_AFTER_LOSS: u32 = 12;
 /// row (AudioDecoder::conceal); silence after the last.
 const CONCEAL_STEPS: [(f32, f32); 3] = [(1.0, 0.7), (0.7, 0.4), (0.4, 0.0)];
 
+/// The last sound put out (48 kHz stereo frames), kept to go on from where it
+/// stopped when there is no sound for a while (AudioDecoder::bridge).
+const TAIL_FRAMES: usize = 2400;
+/// That going on fades out over 50 ms; silence after.
+const BRIDGE_FADE: usize = 2400;
+
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioStats {
@@ -236,6 +242,11 @@ pub struct AudioDecoder {
     /// The format to be told again with the next sound (restart_frames: the
     /// bitrate the listeners see comes with it).
     announce_format: bool,
+    /// The last sound put out (OUTPUT_RATE, stereo), how far the fade-out
+    /// going on from it is (None: not fading), and whether any sound came yet.
+    out_tail: Vec<f32>,
+    faded: Option<usize>,
+    played: bool,
 }
 
 /// The audio of a DAB+ superframe header.
@@ -287,6 +298,9 @@ impl AudioDecoder {
             record: false,
             pad_only: false,
             announce_format: false,
+            out_tail: Vec::new(),
+            faded: None,
+            played: false,
         };
         // MOT slideshow is almost always carried with X-PAD AppTy 12
         d.register_xpad_app(12);
@@ -358,11 +372,13 @@ impl AudioDecoder {
             }
         }
         self.pcm.clear();
+        let mut muted = false;
         if self.mute_frames > 0 {
             self.mute_frames -= 1;
             self.stereo.iter_mut().for_each(|s| *s = 0.0);
             self.fade_in = true;
             self.conceal_tail.clear();
+            muted = true;
         } else if self.lost_run == 0 && !self.conceal_tail.is_empty() && self.last_rate == rate {
             // back from a concealed unit: from what it would have gone on with
             // into the new sound, 5 ms (no click where the two meet)
@@ -389,7 +405,7 @@ impl AudioDecoder {
             self.last_good.extend_from_slice(&self.stereo);
             self.last_rate = rate;
         }
-        self.resample_out(rate, out);
+        self.resample_out(rate, muted, out);
     }
 
     /// A lost access unit of `frames` samples at `rate`, concealed: the last
@@ -431,17 +447,77 @@ impl AudioDecoder {
             }
         }
         self.fade_in = g1 == 0.0;
-        self.resample_out(rate, out);
+        self.resample_out(rate, false, out);
     }
 
-    fn resample_out(&mut self, rate: u32, out: &mut Vec<ServiceEvent>) {
+    /// `muted`: the units a new decoder starts with: instead of their silence
+    /// the sound before them fading out (a new codec of the station at a
+    /// reconfiguration is no hole of 40 to 85 ms then).
+    fn resample_out(&mut self, rate: u32, muted: bool, out: &mut Vec<ServiceEvent>) {
         let need_new = !matches!(&self.resampler, Some((r, _)) if *r == rate);
         if need_new {
             self.resampler = Some((rate, Resampler::new(rate, OUTPUT_RATE)));
         }
         let mut res = Vec::with_capacity(self.stereo.len() * 2);
         self.resampler.as_mut().unwrap().1.process(&self.stereo, &mut res);
+        if muted {
+            res = self.going_on(res.len() / 2);
+        } else {
+            self.out_tail.extend_from_slice(&res);
+            let over = self.out_tail.len().saturating_sub(TAIL_FRAMES * 2);
+            self.out_tail.drain(..over);
+            self.faded = None;
+            self.played = true;
+        }
         out.push(ServiceEvent::Audio(res));
+    }
+
+    /// `frames` of the last sound going on from where it stopped: played
+    /// backwards from its end (and forwards again when short), so the two
+    /// meet without a click, fading out over BRIDGE_FADE; silence after.
+    fn going_on(&mut self, frames: usize) -> Vec<f32> {
+        let l = self.out_tail.len() / 2;
+        let start = self.faded.unwrap_or(0);
+        let mut v = Vec::with_capacity(frames * 2);
+        for k in 0..frames {
+            let p = start + k;
+            if l == 0 || p >= BRIDGE_FADE {
+                v.extend_from_slice(&[0.0, 0.0]);
+                continue;
+            }
+            let m = p % (2 * l);
+            let i = if m < l { l - 1 - m } else { m - l };
+            let g = 1.0 - p as f32 / BRIDGE_FADE as f32;
+            v.push(self.out_tail[2 * i] * g);
+            v.push(self.out_tail[2 * i + 1] * g);
+        }
+        self.faded = Some(start + frames);
+        v
+    }
+
+    /// No sound from the station for a while (a sub-channel out of the
+    /// stream, the time interleaving of a new one, a lost superframe sync):
+    /// `frames` (OUTPUT_RATE) of it going on, fading out, then silence, so
+    /// the players' buffers do not run dry; the sound coming back fades in.
+    pub fn bridge(&mut self, frames: usize, out: &mut Vec<ServiceEvent>) {
+        let v = self.going_on(frames);
+        self.fade_in = true;
+        self.conceal_tail.clear();
+        out.push(ServiceEvent::Audio(v));
+    }
+
+    /// Whether the station has put out sound (bridge only after that).
+    pub fn has_played(&self) -> bool {
+        self.played
+    }
+
+    /// A new decoder of the station (another codec at a reconfiguration)
+    /// goes on from the sound of the one before: its muted start and any
+    /// frames without sound fade that out.
+    pub fn go_on_from(&mut self, before: &mut AudioDecoder) {
+        self.out_tail = std::mem::take(&mut before.out_tail);
+        self.faded = before.faded;
+        self.played = before.played;
     }
 
     fn handle_pad(&mut self, xpad: &[u8], exact: bool, fpad: [u8; 2], out: &mut Vec<ServiceEvent>) {
