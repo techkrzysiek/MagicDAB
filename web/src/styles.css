@@ -550,9 +550,9 @@ a {
 .sig-virtual {
   flex: none;
   color: var(--sig-good);
-  /* (on the line of the text beside it) */
-  position: relative;
-  top: -2px;
+  /* (centred on the text beside it, as the bars are: the status bar and the
+     player's line are flex rows centring their items) */
+  vertical-align: middle;
 }
 
 .icon-btn {
