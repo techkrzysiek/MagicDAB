@@ -255,6 +255,17 @@ impl ChangeTracker {
     /// A reconfiguration announced in the FIC was switched to on `channel` at
     /// `time` (unix): the next observation of it reports its changes at once, as
     /// an event of that time (the multiplex said so itself: no partial reception).
+    /// The EIds of the multiplexes observed on `channel` since `since` (unix
+    /// time): the ones that may be on it together (a second multiplex there).
+    pub fn eids_on(&self, channel: &str, since: i64) -> Vec<u16> {
+        let prefix = format!("{channel}:");
+        self.snapshots
+            .iter()
+            .filter(|(k, s)| s.seen >= since && k.starts_with(&prefix))
+            .filter_map(|(k, _)| k[prefix.len()..].split(':').next().and_then(|e| u16::from_str_radix(e, 16).ok()))
+            .collect()
+    }
+
     pub fn reconfigured(&mut self, channel: &str, time: i64) {
         self.reconfigured.insert(channel.to_string(), time);
     }

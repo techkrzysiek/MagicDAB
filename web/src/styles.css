@@ -2941,6 +2941,37 @@ table.table {
   color: #ece8ff;
 }
 
+/* the null symbol's SNR and the points' MER under the SNR shown */
+.signal-bottom .bigsnr .snr-parts {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  margin-top: 2px;
+  line-height: 1.3;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--plot-text);
+  text-align: center;
+}
+
+.signal-bottom .bigsnr .snr-parts b {
+  font-weight: 700;
+  color: #ece8ff;
+}
+
+.signal-bottom .bigsnr .snr-gap {
+  max-width: 220px;
+  color: var(--warning, #f0b35a);
+  cursor: help;
+}
+
+/* the number smaller with the two lines under it: all of it in the 140 px row */
+.signal-bottom .bigsnr.with-parts {
+  font-size: 36px;
+  line-height: 1.15;
+}
+
 .signal-bottom .bigsnr small {
   font-size: 12px;
   font-weight: 600;

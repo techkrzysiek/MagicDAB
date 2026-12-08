@@ -232,6 +232,15 @@ export interface Signal {
   fibErrorRate: number
   /** FIC bit error ratio before the Viterbi decoder */
   ficBer?: number
+  /** the null symbol's SNR (its TII left out) and the MER of the points of the
+   *  FIC (dB, means of a second): `snr` is the first, capped by the second
+   *  with a second multiplex on the channel */
+  snrNull?: number
+  mer?: number
+  /** a strong signal that cannot be decoded: a second multiplex on the channel */
+  interference?: boolean
+  /** two multiplexes on the channel, their EIds (hex) */
+  cochannel?: string[]
   fibTotal: number
   fibErrors: number
   gain: number | null

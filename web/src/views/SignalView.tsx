@@ -598,9 +598,26 @@ export default function SignalView() {
           <div className="snrplot">
             <canvas ref={snrRef} />
           </div>
-          <div className="bigsnr">
+          <div className={'bigsnr' + (signal?.synced && signal.snrNull != null ? ' with-parts' : '')}>
             <small>SNR</small>
             {signal?.synced ? `${signal.snr.toFixed(1)} dB` : ''}
+            {/* (the null symbol's SNR and the points' MER; far apart: echoes or a second multiplex) */}
+            {signal?.synced && signal.snrNull != null && signal.mer != null && (
+              <span className="snr-parts">
+                <span>
+                  {t('snr_null_label')} <b>{signal.snrNull.toFixed(1)} dB</b>
+                </span>
+                <span>
+                  {t('mer_points_label')} <b>{signal.mer.toFixed(1)} dB</b>
+                </span>
+                {/* (short under the number, the whole of it on hover) */}
+                {signal.snrNull - signal.mer >= 6 && (
+                  <span className="snr-gap" title={t('snr_mer_gap')}>
+                    {t('snr_mer_gap_short')}
+                  </span>
+                )}
+              </span>
+            )}
           </div>
         </div>
         {dongle ? (
@@ -616,9 +633,14 @@ export default function SignalView() {
           <div className="card signal-card">
             <div className="card-title">
               {t('constellation')}
-              <span className="hint" title={t('mer_hint')}>
-                , MER {merDb !== null ? `${merDb.toFixed(1)} dB` : ''}
-              </span>
+              {/* (the receiver's MER where it sends one: the same as under the SNR) */}
+              {signal?.synced && signal.mer != null ? (
+                <span className="hint">, MER {signal.mer.toFixed(1)} dB</span>
+              ) : (
+                <span className="hint" title={t('mer_hint')}>
+                  , MER {merDb !== null ? `${merDb.toFixed(1)} dB` : ''}
+                </span>
+              )}
             </div>
             <div className="cons-plot">
               <canvas ref={consRef} />

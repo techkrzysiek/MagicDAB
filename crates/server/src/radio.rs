@@ -1303,7 +1303,16 @@ impl Radio {
     }
 
     /// Record differences of the received ensemble (mux diff) and notify.
+    /// The signal mixes two multiplexes (or what passes for one): what is
+    /// read of it is no news of either (a second multiplex on the channel).
+    pub(super) fn signal_mixed(&self) -> bool {
+        self.signal.interference || !self.signal.cochannel.is_empty()
+    }
+
     fn observe_changes(&mut self) {
+        if self.signal_mixed() {
+            return;
+        }
         let Some(ch) = self.channel.clone() else { return };
         let long = self.tuned_at.elapsed() > Duration::from_secs(120);
         // services with dynamic labels by their usual name: no change every few seconds
@@ -1528,7 +1537,10 @@ impl Radio {
         // remember the received ensemble in the service list once it is stable
         if let Some((first, last)) = self.list_dirty {
             // stable for 5 s, or every 30 s while it keeps changing
-            if (last.elapsed() > Duration::from_secs(5) || first.elapsed() > Duration::from_secs(30)) && self.scan.is_none() {
+            if (last.elapsed() > Duration::from_secs(5) || first.elapsed() > Duration::from_secs(30))
+                && self.scan.is_none()
+                && !self.signal_mixed()
+            {
                 self.list_dirty = None;
                 if let Some(ch) = self.channel.clone() {
                     let ens = self.dyn_labels.stable(&self.ensemble);

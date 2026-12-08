@@ -29,6 +29,12 @@ pub struct Frame {
     /// FFT of the null symbol in bin order (used by the TII decoder).
     pub null_fft: Vec<Complex32>,
     pub snr_db: f32,
+    /// The SNR of this frame as shown (`shown_noise`, at most `mer_db`), not smoothed.
+    pub snr_shown_db: f32,
+    /// The SNR the points of the FIC symbols show (`mer_db`).
+    pub mer_db: f32,
+    /// The SNR of the null symbol without its TII carriers (`shown_noise`).
+    pub null_db: f32,
     pub freq_offset_hz: f32,
     /// Average power spectrum of the frame (bin order) if requested.
     pub spectrum: Option<Vec<f32>>,
@@ -363,6 +369,8 @@ pub struct OfdmDemodulator {
     frames_synced: u32,
     /// SNR of the last frame alone (dB), `snr` is its smoothed value.
     frame_snr: f32,
+    /// The powers of the bins of the null symbol (shown_noise's scratch).
+    null_powers: Vec<f32>,
     snr: f32,
     soft_ref: f32,
     soft_mode: u8,
@@ -493,6 +501,7 @@ impl OfdmDemodulator {
             lost_counter: 0,
             frames_synced: 0,
             frame_snr: 0.0,
+            null_powers: Vec::new(),
             snr: 0.0,
             soft_ref: 0.0,
             snr_mode: std::env::var("MAGICDAB_SNRMODE").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
@@ -546,6 +555,9 @@ impl OfdmDemodulator {
                 null_fft: vec![Complex32::new(0.0, 0.0); T_U],
                 msc_mask: [u64::MAX; 2],
                 snr_db: 0.0,
+                snr_shown_db: 0.0,
+                mer_db: 0.0,
+                null_db: 0.0,
                 freq_offset_hz: 0.0,
                 spectrum: None,
                 null_spectrum: None,
@@ -1079,6 +1091,9 @@ impl OfdmDemodulator {
         };
         self.frame.msc_mask = msc_mask;
         let mut detected = 0usize;
+        // how far the points of the FIC symbols are from where QPSK puts them
+        // (mer_db): the fourth power of each product summed, and its amplitudes
+        let (mut fic_c4, mut fic_abs) = (0f32, 0f32);
         for l in 1..L {
             let full = wanted(l);
             // the symbol before a wanted one is its phase reference: transformed
@@ -1144,6 +1159,7 @@ impl OfdmDemodulator {
             }
             // differential demodulation, common phase error removal and normalisation
             let mut sum_abs = 0f32;
+            let mut sum_a2 = 0f32;
             let mut sum_pw = 0f32;
             let mut c4 = Complex32::new(0.0, 0.0);
             for (i, &bin) in self.active.iter().enumerate() {
@@ -1151,6 +1167,7 @@ impl OfdmDemodulator {
                 self.zbuf[bin] = z;
                 let a = z.norm();
                 sum_abs += a;
+                sum_a2 += a * a;
                 sum_pw += ycur[bin].norm_sqr();
                 // fourth power removes the QPSK modulation, weight by amplitude
                 let w = if a > 0.0 {
@@ -1161,6 +1178,11 @@ impl OfdmDemodulator {
                 };
                 c4 += w;
                 self.sro_w4[i] = w;
+            }
+            if l <= FIC_SYMBOLS {
+                // (without what random phases add to the sum: its square by sum_a2)
+                fic_c4 += (c4.norm_sqr() - sum_a2).max(0.0).sqrt();
+                fic_abs += sum_abs;
             }
             // (a symbol with some QPSK structure: noise would only walk the estimate)
             if self.sro && c4.norm() > 0.1 * sum_abs {
@@ -1388,18 +1410,19 @@ impl OfdmDemodulator {
         let null_mean: f32 = self.active.iter().map(|&b| self.frame.null_fft[b].norm_sqr()).sum::<f32>() / K as f32;
         let noise_pw = if self.snr_mode == 1 { noise_pw } else { null_mean };
         let carrier_pw = (sig_power / (detected.max(1) * K) as f64) as f32;
-        // a perfectly clean signal (e.g. a software modulator) has no noise in the null symbol
-        let snr = if carrier_pw <= 0.0 {
-            0.0
-        } else if noise_pw <= carrier_pw * 1e-6 {
-            60.0
-        } else if carrier_pw > noise_pw {
-            (10.0 * ((carrier_pw - noise_pw) / noise_pw).log10()).min(60.0)
-        } else {
-            0.0
-        };
+        let snr = snr_db(carrier_pw, noise_pw);
         self.snr = if self.snr == 0.0 { snr } else { 0.8 * self.snr + 0.2 * snr };
         self.frame_snr = snr;
+        // The SNR of a frame that cannot be decoded: the lower of the null
+        // symbol's and what the points of the FIC show (the receiver takes
+        // the null symbol's otherwise). A second multiplex on the channel from
+        // a network timed like this one (GPS) is silent in the same null
+        // symbol: the SNR of the null symbol said about 19 dB in a recording
+        // where nothing could be decoded (the points: about 7 dB).
+        let null_shown = snr_db(carrier_pw, shown_noise(&self.active, &self.frame.null_fft, &mut self.null_powers));
+        self.frame.mer_db = mer_db(fic_c4, fic_abs);
+        self.frame.null_db = null_shown;
+        self.frame.snr_shown_db = null_shown.min(self.frame.mer_db);
 
         self.frame.snr_db = self.snr;
         self.frame.freq_offset_hz = self.buf.nco_freq + fine_offset;
@@ -1520,6 +1543,53 @@ const TRACK_SETTLE_FRAMES: u32 = 30;
 const FREQ_MAX_STEP: f32 = 3.0;
 
 /// Frequency tracking held in fades (MAGICDAB_FREQHOLD=0: as before, for comparisons).
+/// SNR (dB) from the power of the carriers (signal and noise) and of the
+/// noise. A perfectly clean signal (e.g. a software modulator) has no noise in
+/// the null symbol.
+fn snr_db(carrier_pw: f32, noise_pw: f32) -> f32 {
+    if carrier_pw <= 0.0 {
+        0.0
+    } else if noise_pw <= carrier_pw * 1e-6 {
+        60.0
+    } else if carrier_pw > noise_pw {
+        (10.0 * ((carrier_pw - noise_pw) / noise_pw).log10()).min(60.0)
+    } else {
+        0.0
+    }
+}
+
+/// The SNR (dB) the products of the FIC symbols (DQPSK, each carrier times
+/// the same carrier of the symbol before) show by how far their phases are
+/// from the odd multiples of 45 degrees: the mean of cos(4 x) over them,
+/// weighted by amplitude (`c4` over `abs`), is exp(-8 var) for a phase error
+/// of variance var, and the variance of a product's phase is 1/SNR (each of
+/// its two symbols has 1/(2 SNR)). It sees everything that moves the points:
+/// noise, a second multiplex on the channel, echoes beyond the guard interval.
+fn mer_db(c4: f32, abs: f32) -> f32 {
+    if abs <= 0.0 {
+        return 0.0;
+    }
+    let rho = (c4 / abs).clamp(1e-6, 1.0 - 1e-7);
+    let var = -rho.ln() / 8.0;
+    (10.0 * (1.0 / var).log10()).min(60.0)
+}
+
+/// The noise of the null symbol without its TII carriers, for the SNR shown:
+/// the mean of the weaker 90 % of its bins, as of an exponential distribution
+/// (noise power per bin), whose weaker 90 % have 0.7442 of its mean. The TII
+/// of a network (a few strong bins of 1536) taken as noise kept the SNR of a
+/// strong signal 2 to 6 dB low.
+fn shown_noise(active: &[usize], null_fft: &[Complex32], powers: &mut Vec<f32>) -> f32 {
+    powers.clear();
+    powers.extend(active.iter().map(|&b| null_fft[b].norm_sqr()));
+    if powers.is_empty() {
+        return 0.0;
+    }
+    let kept = powers.len() * 9 / 10;
+    powers.select_nth_unstable_by(kept, |a, b| a.total_cmp(b));
+    powers[..kept].iter().sum::<f32>() / kept as f32 / 0.7442
+}
+
 fn freq_hold() -> bool {
     use std::sync::OnceLock;
     static V: OnceLock<bool> = OnceLock::new();
@@ -2090,5 +2160,39 @@ mod soft_bit_tests {
             .collect();
         let mut resid = vec![Complex32::new(0.0, 0.0); T_U];
         assert!(timing_residual(&ccur, &active, &mut resid).is_none());
+    }
+
+    /// What the points show matches the SNR of their phase noise (the
+    /// variance of a product's phase is 1/SNR), in the range that is shown.
+    #[test]
+    fn the_mer_of_the_points_is_the_snr_of_their_noise() {
+        let mut seed = 99u32;
+        let mut normal = || {
+            let mut u = || {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                ((seed >> 8) as f32 + 0.5) / (1u32 << 24) as f32
+            };
+            let (a, b) = (u(), u());
+            (-2.0 * a.ln()).sqrt() * (std::f32::consts::TAU * b).cos()
+        };
+        for snr_db in [5.0f32, 10.0, 20.0, 30.0] {
+            let sd = (1.0 / 10f32.powf(snr_db / 10.0)).sqrt();
+            let (mut c4, mut abs) = (0f32, 0f32);
+            for _ in 0..3 {
+                let (mut sum, mut a1, mut a2) = (Complex32::new(0.0, 0.0), 0f32, 0f32);
+                for k in 0..K {
+                    let phase = std::f32::consts::FRAC_PI_4 * (2 * (k % 4) + 1) as f32 + sd * normal();
+                    let z = Complex32::from_polar(1.0, phase);
+                    let z2 = z * z;
+                    sum += z2 * z2;
+                    a1 += 1.0;
+                    a2 += 1.0;
+                }
+                c4 += (sum.norm_sqr() - a2).max(0.0).sqrt();
+                abs += a1;
+            }
+            let mer = mer_db(c4, abs);
+            assert!((mer - snr_db).abs() < 1.0, "{snr_db} dB: {mer:.1}");
+        }
     }
 }

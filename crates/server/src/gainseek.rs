@@ -25,6 +25,14 @@
 //! interval) is not in it: a gain may give more SNR and more errors. Without
 //! errors to count the SNR decides.
 //!
+//! A gain below the ceiling with room left by the level is not the level's
+//! doing: the AGC waits after a clip before it climbs (up to two minutes
+//! after a band scan full of them). The gain goes straight back to the
+//! ceiling, once a tuning, instead of the ceiling coming down to it.
+//! (A channel tuned in the middle of a scan: the AGC stayed at 3.7 dB under
+//! 7.7 with 28 dB of room, the ceiling learned 3.7 dB, where the R820T's
+//! noise left an SNR of 4.7 dB for 18 dB at 7.7.)
+//!
 //! A ceiling far below the gain the level allows goes back up, in one step,
 //! although the reception is good: whatever brought it down (a level since
 //! gone, a burst) is not remembered for good, and at 8 bits a signal a few
@@ -288,6 +296,9 @@ pub struct GainSeeker {
     stalled: bool,
     /// Last report with audio.
     audio_at: Option<Instant>,
+    /// The gain went back to the ceiling this tuning (the AGC had stayed
+    /// below it with room left by the level).
+    came_back: bool,
 }
 
 impl GainSeeker {
@@ -321,6 +332,7 @@ impl GainSeeker {
             fib_mark: None,
             stalled: false,
             audio_at: None,
+            came_back: false,
         }
     }
 
@@ -384,6 +396,7 @@ impl GainSeeker {
         self.fib_mark = None;
         self.stalled = false;
         self.audio_at = None;
+        self.came_back = false;
         self.ceiling = match self.learned.get(channel) {
             Some(&db) => self.nearest(db),
             None => self.default_index(),
@@ -524,6 +537,20 @@ impl GainSeeker {
                 if now < until || n < 6 {
                     self.phase = Phase::Base { until, sum, ber: errors, n, lo, hi };
                     return None;
+                }
+                // below the ceiling with room left by the level: the AGC waits
+                // after a clip, the level does not hold it back
+                let gap = self.gains[self.ceiling] - self.gains[hi];
+                if hi < self.ceiling && !self.came_back && room.is_some_and(|r| r - RISE_MARGIN_DB >= gap) {
+                    log::info!(
+                        "gain: back to {:.1} dB, the AGC stayed at {:.1} dB with {:.0} dB of room left by the level",
+                        self.gains[self.ceiling],
+                        self.gains[hi],
+                        room.unwrap_or(0.0)
+                    );
+                    self.came_back = true;
+                    self.phase = Phase::Settle(now + SETTLE);
+                    return Some(Ceiling { index: self.ceiling, jump: true });
                 }
                 let lowered = hi < self.ceiling;
                 if lowered {
@@ -973,6 +1000,57 @@ mod tests {
 
     fn run(curve: impl Fn(f32) -> f32, start_channel: &str, seconds: u64) -> f32 {
         run_curve(|db| Some(curve(db)), start_channel, seconds)
+    }
+
+    #[test]
+    fn a_gain_the_agc_holds_below_the_ceiling_is_not_learned() {
+        // learned 7.7 dB; the AGC down at 3.7 dB after the
+        // tuning and waiting after a clip, the level leaving 28 dB of room
+        let mut g = GainSeeker::new();
+        g.learn_db("11B", 7.7);
+        let start = g.retune("11B", &GAINS).unwrap();
+        assert_eq!(GAINS[start], 7.7);
+        let mut dev = Device { gain: 4, ceiling: start, limit: 17, ticks: 0, changes: 0, over: 0 };
+        let t0 = Instant::now();
+        for k in 0..240u64 {
+            let snr = if GAINS[dev.gain] >= 7.0 { 18.0 } else { 4.7 };
+            let ber = if snr < 10.0 { 0.16 } else { 0.07 };
+            let r = Report { synced: true, snr, null_snr: snr, ber, gain: Some(dev.gain), room: dev.room(), audio: true, fibs: 10 * k };
+            if let Some(c) = g.on_signal(r, t0 + Duration::from_millis(250 * k)) {
+                dev.apply(c);
+            }
+            // (the AGC does not climb of its own: it waits)
+        }
+        assert_eq!(GAINS[dev.gain], 7.7);
+        assert_eq!(GAINS[g.ceiling], 7.7);
+        assert_eq!(g.learned.get("11B"), Some(&7.7));
+    }
+
+    #[test]
+    fn a_ceiling_the_level_does_not_allow_comes_down() {
+        // the same, but the level leaves no room above 3.7 dB: the AGC's doing
+        let mut g = GainSeeker::new();
+        g.learn_db("11B", 7.7);
+        let start = g.retune("11B", &GAINS).unwrap();
+        let mut dev = Device { gain: 4, ceiling: start, limit: 4, ticks: 0, changes: 0, over: 0 };
+        let t0 = Instant::now();
+        for k in 0..120u64 {
+            let r = Report {
+                synced: true,
+                snr: 12.0,
+                null_snr: 12.0,
+                ber: 0.0,
+                gain: Some(dev.gain),
+                room: dev.room(),
+                audio: true,
+                fibs: 10 * k,
+            };
+            if let Some(c) = g.on_signal(r, t0 + Duration::from_millis(250 * k)) {
+                dev.apply(c);
+            }
+            dev.agc();
+        }
+        assert_eq!(GAINS[g.ceiling], 3.7);
     }
 
     #[test]

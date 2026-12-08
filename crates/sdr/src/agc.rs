@@ -67,6 +67,16 @@ impl SoftAgc {
         }
     }
 
+    /// Another channel: the wait after a clip was for the level of the one
+    /// before (a band scan clips again and again, and left the next channel
+    /// up to two minutes below its gain).
+    pub fn new_channel(&mut self) {
+        self.since_up = u32::MAX;
+        self.up_wait = 0;
+        self.backoff = 0;
+        self.calm = 0;
+    }
+
     /// Accumulate raw unsigned 8 bit IQ samples.
     pub fn feed(&mut self, buf: &[u8]) {
         let mut acc = 0u64;

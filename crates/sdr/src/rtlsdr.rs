@@ -680,6 +680,7 @@ impl InputDevice for RtlSdr {
             return Err(format!("set_center_freq failed ({r})"));
         }
         sh.level.restart();
+        sh.agc.lock().unwrap().new_channel();
         // (another multiplex, maybe a strong one: the boost starts again from none)
         if sh.boost.load(Ordering::Relaxed) > 0 {
             sh.boost_request.store(usize::MAX, Ordering::Relaxed);

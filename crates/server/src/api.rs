@@ -520,6 +520,23 @@ fn prometheus(v: &Value) -> String {
             &mux,
             m["signal"]["snr"].as_f64().filter(|_| m["source"] == "tuner" || m["source"] == "file"),
         );
+        let rf = m["source"] == "tuner" || m["source"] == "file";
+        add(
+            "magicdab_mer_db",
+            "Modulation error ratio of the FIC symbols (dB, tuners and recordings)",
+            "gauge",
+            &mux,
+            m["signal"]["mer"].as_f64().filter(|_| rf),
+        );
+        // (a second multiplex on the channel: the SNR is then capped by the MER)
+        let second = m["signal"]["interference"].as_bool().map(|i| i || m["signal"]["cochannel"].as_array().is_some_and(|l| !l.is_empty()));
+        add(
+            "magicdab_second_multiplex",
+            "1 while a second multiplex on the channel spoils the reception (tuners and recordings)",
+            "gauge",
+            &mux,
+            second.filter(|_| rf).map(|b| if b { 1.0 } else { 0.0 }),
+        );
         add("magicdab_fic_error_ratio", "Share of FIC blocks with errors", "gauge", &mux, m["signal"]["fibErrorRate"].as_f64());
         add("magicdab_services", "Stations of the multiplex", "gauge", &mux, m["services"].as_array().map(|l| l.len() as f64));
         let q = &m["quality"];
@@ -767,12 +784,16 @@ mod tests {
         let v = json!({"monitorAll": true, "multiplexes": [{
             "channel": "5D", "receiver": "main", "source": "tuner", "connected": true,
             "ensemble": {"label": "Test \"Mux\""},
-            "signal": {"synced": true, "snr": 12.5, "fibErrorRate": 0.0},
+            "signal": {"synced": true, "snr": 12.5, "mer": 11.8, "fibErrorRate": 0.0, "interference": false, "cochannel": ["1A2B", "1A2C"]},
             "services": [{"sid": "4C7E", "label": "Radio A ", "audio": {"momentary": -23.1, "silentSeconds": 0}, "errors": null}],
         }]});
         let t = prometheus(&v);
         assert!(t.contains("magicdab_up 1\n"));
         assert!(t.contains("# TYPE magicdab_snr_db gauge\nmagicdab_snr_db{channel=\"5D\",receiver=\"main\",source=\"tuner\",ensemble=\"Test \\\"Mux\\\"\"} 12.5\n"));
+        assert!(t.contains("magicdab_mer_db{channel=\"5D\",receiver=\"main\",source=\"tuner\",ensemble=\"Test \\\"Mux\\\"\"} 11.8\n"));
+        assert!(
+            t.contains("magicdab_second_multiplex{channel=\"5D\",receiver=\"main\",source=\"tuner\",ensemble=\"Test \\\"Mux\\\"\"} 1\n")
+        );
         assert!(t.contains("sid=\"4C7E\",service=\"Radio A\"} -23.1\n"));
         assert!(t.contains("magicdab_silent_seconds{"));
         // (unknown values: no line)

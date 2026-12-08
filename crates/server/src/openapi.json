@@ -820,7 +820,19 @@
           },
           "snr": {
             "type": "number",
-            "description": "dB"
+            "description": "dB, the SNR shown: a mean of about a second, never below 0. Normally `snrNull`; with a second multiplex on the channel (`interference`, `cochannel`) the lower of `snrNull` and `mer`."
+          },
+          "snrNull": {
+            "type": "number",
+            "description": "dB, the SNR of the null symbol without its TII carriers, a mean like `snr`'s"
+          },
+          "mer": {
+            "type": "number",
+            "description": "dB, what the points of the FIC symbols show (modulation error ratio), a mean like `snr`'s"
+          },
+          "nullSnr": {
+            "type": "number",
+            "description": "dB, the depth of the null symbol in the last frame, TII included and also without sync: raw, for gain control"
           },
           "freqOffset": {
             "type": "number",
@@ -840,6 +852,17 @@
             "type": "number",
             "nullable": true,
             "description": "dBm, rough"
+          },
+          "interference": {
+            "type": "boolean",
+            "description": "A strong signal that cannot be decoded: most likely a second multiplex on the channel"
+          },
+          "cochannel": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "With a second multiplex on the channel: the EIds of the multiplexes there (hex) as far as known"
           }
         }
       },

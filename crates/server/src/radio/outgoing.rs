@@ -192,6 +192,23 @@ impl Radio {
 
     pub(super) fn signal_json(&self) -> Value {
         let mut v = signal_json(&self.signal, &self.device.status());
+        // two multiplexes on the channel: their EIds as far as known. Both from
+        // FIG 0/0 where both come through; else the one decoded and those heard
+        // on the channel here in the last 90 days, by the service list and the
+        // change log (one decoded and in the list, the other in the change log
+        // from a time it came through alone)
+        if self.signal_mixed() {
+            let mut ids = self.signal.cochannel.clone();
+            ids.extend(self.ensemble.eid);
+            if let Some(ch) = &self.channel {
+                let since = crate::servicelist::now() - 90 * 86400;
+                ids.extend(self.service_list.ensembles.iter().filter(|e| &e.channel == ch && e.last_seen >= since).map(|e| e.eid));
+                ids.extend(self.changes.eids_on(ch, since));
+            }
+            ids.sort();
+            ids.dedup();
+            v["cochannel"] = json!(ids.iter().map(|e| format!("{e:04X}")).collect::<Vec<_>>());
+        }
         if self.eti_input.is_some() {
             v["input"] = json!("eti");
         } else if let Some(d) = self.dtr100.as_ref().filter(|_| self.dongle_active()) {
@@ -452,6 +469,11 @@ pub(super) fn signal_json(s: &SignalInfo, dev: &magicdab_sdr::DeviceStatus) -> V
         "synced": s.synced,
         "signal": s.signal,
         "snr": r1(s.snr),
+        // (the SNR shown is the null symbol's; with a second multiplex on the
+        // channel the lower of it and what the points show)
+        "snrNull": r1(s.snr_null),
+        "mer": r1(s.mer),
+        // (raw, the last frame's, TII included: for gain control)
         "nullSnr": r1(s.null_snr),
         "freqOffset": r1(s.freq_offset),
         "fibErrorRate": s.fib_error_rate,
@@ -463,6 +485,9 @@ pub(super) fn signal_json(s: &SignalInfo, dev: &magicdab_sdr::DeviceStatus) -> V
         "rfLevel": dev.rf_level.map(r1),
         "position": dev.position,
         "duration": dev.duration,
+        // (a second multiplex on the channel: what neither can be decoded through)
+        "interference": s.interference,
+        "cochannel": s.cochannel.iter().map(|e| format!("{e:04X}")).collect::<Vec<_>>(),
     })
 }
 

@@ -43,7 +43,7 @@ impl Radio {
                     let dev = self.device.status();
                     let report = crate::gainseek::Report {
                         synced: s.synced,
-                        snr: s.snr,
+                        snr: s.snr_raw,
                         null_snr: s.null_snr,
                         ber: s.fic_ber,
                         gain: dev.gain_index,
@@ -67,7 +67,7 @@ impl Radio {
                     }
                 }
                 // (FIC errors: a weak signal, see the station view's "too weak")
-                self.follower.on_signal(s.synced, s.snr, s.fib_error_rate > 0.01 || s.fic_ber > 0.05, Instant::now());
+                self.follower.on_signal(s.synced, s.snr_raw, s.fib_error_rate > 0.01 || s.fic_ber > 0.05, Instant::now());
                 if let Some(ch) = &self.channel {
                     self.monitor.signal(ch, &s);
                 }

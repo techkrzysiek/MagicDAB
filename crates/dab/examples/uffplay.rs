@@ -163,6 +163,11 @@ fn main() {
     let mut last_signal = None;
     // (the mean SNR of the recording, while synchronised)
     let (mut snr_sum, mut snr_n) = (0f64, 0u32);
+    // (the SNR of the control of the gain, and what the points of the FIC show)
+    let (mut raw_sum, mut mer_sum, mut ber_sum) = (0f64, 0f64, 0f64);
+    let mut cochannel_seen: Vec<u16> = Vec::new();
+    let mut interference_seen = false;
+    let mut ecc_seen: Vec<String> = Vec::new();
     // FIB counters (total, errors, recovered) at the start and the end of --window
     let mut fib_win: (Option<(u64, u64, u64)>, Option<(u64, u64, u64)>) = (None, None);
     let mut tii_hist: BTreeMap<(u8, u8), (u32, f32)> = BTreeMap::new();
@@ -191,8 +196,32 @@ fn main() {
                             }
                         }
                     }
+                    if s.interference != interference_seen {
+                        println!(
+                            "frame {} ({:.1} s): {} (SNR {:.1}, raw {:.1}, MER {:.1}, FIBs lost {:.0} %)",
+                            s.frames,
+                            s.frames as f64 * 0.096,
+                            if s.interference {
+                                "a strong signal that cannot be decoded (another multiplex?)"
+                            } else {
+                                "interference gone"
+                            },
+                            s.snr,
+                            s.snr_raw,
+                            s.mer,
+                            100.0 * s.fib_error_rate
+                        );
+                        interference_seen = s.interference;
+                    }
+                    if !s.cochannel.is_empty() && cochannel_seen.is_empty() {
+                        println!("frame {}: two multiplexes on the channel: {:04X?}", s.frames, s.cochannel);
+                        cochannel_seen = s.cochannel.clone();
+                    }
                     if s.synced {
                         snr_sum += s.snr as f64;
+                        raw_sum += s.snr_raw as f64;
+                        mer_sum += s.mer as f64;
+                        ber_sum += s.fic_ber as f64;
                         snr_n += 1;
                     }
                     if let Some(w) = window {
@@ -208,6 +237,18 @@ fn main() {
                     last_signal = Some(s)
                 }
                 RxEvent::Ensemble(e, _) => {
+                    // (ECCLOG: the ensemble's ECC and LTO and each service's ECC as they change)
+                    if std::env::var("ECCLOG").is_ok() {
+                        let t = last_signal.as_ref().map(|s: &magicdab_dab::receiver::SignalInfo| s.frames).unwrap_or(0) as f64 * 0.096;
+                        let now: Vec<String> =
+                            std::iter::once(format!("ensemble ECC {:02X?} LTO {:?} services {}", e.ecc, e.lto, e.services.len()))
+                                .chain(e.services.values().map(|s| format!("{:04X}={:02X?}", s.sid, s.ecc)))
+                                .collect();
+                        if now != ecc_seen {
+                            println!("{t:6.1} s {}", now.join(" "));
+                            ecc_seen = now;
+                        }
+                    }
                     if e.eid.is_some() {
                         for (s_id, s) in &e.services {
                             let want = all || sids.contains(s_id);
@@ -374,10 +415,13 @@ fn main() {
     }
     if let Some(s) = &last_signal {
         println!(
-            "signal: synced={} snr={:.1} dB mean {:.2} dB freq_offset={:.1} Hz FIBs={} errors={} ({:.2}%) recovered={}",
+            "signal: synced={} snr={:.1} dB mean {:.2} dB (raw {:.2}, MER {:.2}, FIC BER {:.2e}) freq_offset={:.1} Hz FIBs={} errors={} ({:.2}%) recovered={}",
             s.synced,
             s.snr,
             snr_sum / snr_n.max(1) as f64,
+            raw_sum / snr_n.max(1) as f64,
+            mer_sum / snr_n.max(1) as f64,
+            ber_sum / snr_n.max(1) as f64,
             s.freq_offset,
             s.fib_total,
             s.fib_errors,

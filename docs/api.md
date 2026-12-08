@@ -71,6 +71,23 @@ instead (`X-MagicDAB-Proxy-Token`, [embedding.md](embedding.md)).
 Sound: `/stream/<SId>.opus` (Settings > Receiver > Streams on) is an Ogg Opus
 stream with the DLS as ICY title.
 
+## Signal
+
+`/signal` (and `signal` in `/status` and `/monitor`):
+
+- `snr`: the SNR shown in the interface, in dB: a mean of about a second,
+  never below 0. It is the null symbol's (`snrNull`) except with a second
+  multiplex on the channel, where what the points show (`mer`) caps it.
+- `snrNull`: the SNR of the null symbol without its TII carriers.
+- `mer`: the modulation error ratio of the FIC symbols.
+- `nullSnr`: raw, the depth of the null symbol in the last frame, TII
+  included, also without sync (for gain control).
+- `interference`, `cochannel`: a second multiplex on the channel spoils the
+  reception; `cochannel` lists the EIds there as far as known.
+
+`/metrics` has them as `magicdab_snr_db`, `magicdab_mer_db` and
+`magicdab_second_multiplex` (tuners and recordings).
+
 ## Monitoring
 
 `/monitor` lists the multiplex of the main receiver and those of the side

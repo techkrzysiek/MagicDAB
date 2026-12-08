@@ -140,7 +140,31 @@ pub struct SignalInfo {
     pub input: String,
     pub synced: bool,
     pub signal: bool,
+    /// The SNR shown (pages, lists, the map): a mean of about a second, the
+    /// TII of the null symbol not taken as noise, never below 0 dB; what the
+    /// points show (`mer`) where it is lower and the signal cannot be decoded
+    /// (`interference`, `cochannel`).
     pub snr: f32,
+    /// The SNR the control of the gain and the DAB/FM follower were tuned
+    /// with: the noise with the TII, smoothed frame by frame, below 0 dB too.
+    pub snr_raw: f32,
+    /// What the points of the FIC symbols show (dB, a mean like `snr`'s).
+    pub mer: f32,
+    /// The SNR of the null symbol without its TII carriers (dB, a mean like
+    /// `snr`'s): `snr` is this, except with a second multiplex on the channel
+    /// (`interference`, `cochannel`), where the points cap it.
+    pub snr_null: f32,
+    /// Two (or more) multiplexes on the channel, their EIds (fig.rs
+    /// `cochannel`): neither can be decoded, whatever the SNR.
+    pub cochannel: Vec<u16>,
+    /// A strong signal that cannot be decoded: the null symbol clean, the
+    /// points of the symbols far off and most FIBs lost. What a second
+    /// multiplex of a network timed like this one does (both on the channel,
+    /// one too weak for its EId ever to come through), not noise and not
+    /// echoes (strong echoes in a recording: no FIB lost at a null symbol 9 dB
+    /// over the points).
+    /// It stays about 30 s after it was last seen (`JAM_HOLD`).
+    pub interference: bool,
     /// SNR seen in the depth of the null symbol inside the channel, also
     /// without synchronisation (gain control of an overloaded tuner).
     pub null_snr: f32,
@@ -399,6 +423,46 @@ impl SampleSource for QueueSource {
 }
 
 // ---------------------------------------------------------------------------
+
+/// Frames (96 ms) in one value of the SNR shown: about a second, so that it
+/// stands still long enough to be read.
+const SHOWN_FRAMES: u32 = 10;
+/// Frames in the first value after a synchronisation.
+const SHOWN_FIRST: u32 = 3;
+
+/// The sums of the SNR shown, the null symbol's and the points' over the
+/// frames since they were last shown, how many, and whether none was since
+/// the synchronisation.
+#[derive(Default)]
+struct Shown {
+    snr: f32,
+    null: f32,
+    mer: f32,
+    n: u32,
+    first: bool,
+}
+
+/// A strong signal that cannot be decoded (`SignalInfo::interference`): the
+/// null symbol at least this clean (dB), the points this much worse (dB), at
+/// least this share of FIBs lost, in `JAM_ON` of the last `JAM_FRAMES` frames
+/// (gone at `JAM_OFF`). Two multiplexes on a channel in recordings: 22 dB,
+/// 7.5 dB, 81 % (live also 17 dB, 8 dB, 5 to 13 %, no audio at all); noise
+/// alone at a MER of 8 dB loses half a per cent, strong echoes (21 dB, 11 dB)
+/// none.
+const JAM_NULL_DB: f32 = 12.0;
+/// The null symbol with its TII carriers at most this much below (dB): clean
+/// as a whole, not a few strong bins in it (a recording ending in garbage:
+/// 81 % of FIBs lost, -1.5 dB with them, over 12 dB without).
+const JAM_TII_DB: f32 = 4.0;
+const JAM_GAP_DB: f32 = 8.0;
+const JAM_FIB_ERRORS: f32 = 0.03;
+const JAM_FRAMES: u32 = 30;
+const JAM_ON: u32 = 20;
+const JAM_OFF: u32 = 5;
+/// Frames (about 30 s) `interference` stays after: a second multiplex does
+/// not come and go within seconds, the decoding of the two does (a listener
+/// saw the warning come and go).
+const JAM_HOLD: u32 = 300;
 
 /// The CIF (ours) of an announced switch: `occurrence` is the lower part of the
 /// CIF count (0..249: 6 s) of the first CIF of the next configuration; `count`
@@ -845,6 +909,14 @@ struct Core {
     /// The MSC symbols the demodulator works out (the ones the decoders below use).
     msc_symbols: Arc<MscSymbols>,
     last_revision: u64,
+    /// The SNR shown, of the frames since it was last shown (None: not
+    /// synchronised).
+    shown: Option<Shown>,
+    /// The last frames (a bit each, the newest lowest) whose strong signal
+    /// could not be decoded (`SignalInfo::interference`).
+    jam: u32,
+    /// Frames `interference` stays after the last frames that looked so.
+    jam_hold: u32,
     last_ensemble_sent: Instant,
     last_time_minute: Option<(u32, u8, u8)>,
     signal: SignalInfo,
@@ -904,6 +976,10 @@ impl Core {
         self.last_revision = u64::MAX;
         self.last_time_minute = None;
         self.signal = SignalInfo::default();
+        // (the means and the interference count of the channel before)
+        self.shown = None;
+        self.jam = 0;
+        self.jam_hold = 0;
         self.fib_window.clear();
         self.frame_counter = 0;
         self.eti_cifs = 0;
@@ -1225,6 +1301,17 @@ impl FrameSink for Core {
         self.signal.signal = signal;
         if !synced {
             self.signal.snr = 0.0;
+            self.signal.snr_raw = 0.0;
+            self.signal.snr_null = 0.0;
+            self.signal.mer = 0.0;
+            self.shown = None;
+            self.jam = 0;
+            // (a second multiplex does not go with the sync: told until its
+            // hold runs out)
+            self.jam_hold = self.jam_hold.saturating_sub(1);
+            if self.jam_hold == 0 {
+                self.signal.interference = false;
+            }
             // (what was summed before is of another timing and frequency)
             self.tii.restart();
         }
@@ -1355,7 +1442,47 @@ impl FrameSink for Core {
         self.signal.input = "rf".into();
         self.signal.synced = true;
         self.signal.signal = true;
-        self.signal.snr = frame.snr_db;
+        self.signal.snr_raw = frame.snr_db;
+        if self.signal.cochannel != self.figs.cochannel {
+            self.signal.cochannel = self.figs.cochannel.clone();
+        }
+        // (frames of the last 3 s that look so, a few to come and to go)
+        let jammed = frame.null_db >= JAM_NULL_DB
+            && frame.snr_db >= JAM_NULL_DB - JAM_TII_DB
+            && frame.mer_db <= frame.null_db - JAM_GAP_DB
+            && self.signal.fib_error_rate >= JAM_FIB_ERRORS;
+        self.jam = (self.jam << 1 | jammed as u32) & ((1 << JAM_FRAMES) - 1);
+        let n = self.jam.count_ones();
+        if n >= JAM_ON {
+            self.signal.interference = true;
+            self.jam_hold = JAM_HOLD;
+        } else if n <= JAM_OFF {
+            if self.jam_hold > 0 {
+                self.jam_hold -= 1;
+            } else {
+                self.signal.interference = false;
+            }
+        }
+        // (shown after the first frames of a synchronisation, whose own
+        // measurement is not settled: 0.0 dB in a log of a 30 dB signal; then a
+        // mean of SHOWN_FRAMES)
+        let sh = self.shown.get_or_insert(Shown { first: true, ..Default::default() });
+        // the null symbol's SNR, unless the signal cannot be decoded for what the
+        // null symbol does not see (a second multiplex, `interference`): then
+        // what the points show. A strong signal the tuner distorts, or echoes,
+        // still decode (a strong one: 32 dB, the points 17 dB, no error)
+        let mixed = self.signal.interference || !self.signal.cochannel.is_empty();
+        sh.snr += if mixed { frame.snr_shown_db } else { frame.null_db };
+        sh.null += frame.null_db;
+        sh.mer += frame.mer_db;
+        sh.n += 1;
+        if (sh.first && sh.n >= SHOWN_FIRST) || sh.n >= SHOWN_FRAMES {
+            let n = sh.n as f32;
+            self.signal.snr = (sh.snr / n).max(0.0);
+            self.signal.snr_null = (sh.null / n).max(0.0);
+            self.signal.mer = (sh.mer / n).max(0.0);
+            self.shown = Some(Shown::default());
+        }
         self.signal.null_snr = frame.snr_db;
         self.signal.freq_offset = frame.freq_offset_hz;
         self.signal.fib_total = self.fic.fib_total;
@@ -1563,6 +1690,7 @@ impl Core {
         self.signal.synced = true;
         self.signal.signal = true;
         self.signal.snr = 0.0;
+        self.signal.snr_raw = 0.0;
         self.signal.freq_offset = 0.0;
         self.signal.fib_total = self.fic.fib_total;
         self.signal.fib_errors = self.fic.fib_errors;
@@ -1749,6 +1877,9 @@ impl ReceiverHandle {
                     spectrum_flag: demod.spectrum_requested.clone(),
                     msc_symbols: demod.msc_symbols.clone(),
                     last_revision: u64::MAX,
+                    shown: None,
+                    jam: 0,
+                    jam_hold: 0,
                     last_ensemble_sent: Instant::now(),
                     last_time_minute: None,
                     signal: SignalInfo::default(),

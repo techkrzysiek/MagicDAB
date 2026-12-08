@@ -121,6 +121,17 @@ pub struct FigParser {
     gone: HashSet<u32>,
     /// Another EId seen once (taken over when seen again).
     pending_eid: Option<u16>,
+    /// The EIds of FIG 0/0 in received FIBs (not recovered) of about the last
+    /// `COCHANNEL_FIBS`, by FIB: two multiplexes on the channel (`cochannel`).
+    eid_log: std::collections::VecDeque<(u64, u16)>,
+    /// Two (or more) multiplexes on the channel, their EIds: each keeps
+    /// coming in FIG 0/0, the one after the other, again and again (a second
+    /// multiplex of a network timed like the first, both too strong to let
+    /// either be decoded).
+    pub cochannel: Vec<u16>,
+    /// `fibs` when the two were last seen in the window: `cochannel` stays
+    /// `COCHANNEL_HOLD_FIBS` after.
+    cochannel_at: u64,
     /// A label (FIG 1: extension, identifier, SCIdS) received once and not
     /// the one held: taken over when received again. A corrupted FIB that
     /// passes its CRC (one bad FIB in 65536, every few minutes on a weak
@@ -156,6 +167,17 @@ pub struct FigParser {
     /// ...and its services, by (SId, P/D): the entry of FIG 0/2.
     next_svc: HashMap<(u32, bool), (Vec<u8>, u8)>,
 }
+
+/// FIBs (about 10 s: 12 a frame of 96 ms) in which two EIds are looked for.
+const COCHANNEL_FIBS: u64 = 1250;
+/// Each EId at least this often in them, and the one following the other at
+/// least this often: two multiplexes on the channel.
+const COCHANNEL_EACH: u32 = 3;
+const COCHANNEL_CHANGES: u32 = 4;
+/// FIBs (about 30 s, longer with FIBs lost) the two stay told after they were
+/// last seen: one of them through for a while is no sign the other went (a
+/// listener saw the warning come and go within seconds).
+const COCHANNEL_HOLD_FIBS: u64 = 3750;
 
 /// A multiplex reconfiguration announced in FIG 0/0 (EN 300 401 clause 6.5.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -362,6 +384,9 @@ impl FigParser {
             return;
         }
         let eid = u16be(d, 0);
+        if !self.recovered {
+            self.note_eid(eid);
+        }
         let change = d[2] >> 6;
         let alarm = d[2] & 0x20 != 0;
         if self.ensemble.eid.is_some_and(|e| e != eid) {
@@ -372,10 +397,15 @@ impl FigParser {
                 return;
             }
             let (fibs, fig_count, revision) = (self.fibs, self.fig_count, self.revision);
+            let (eid_log, cochannel, cochannel_at) =
+                (std::mem::take(&mut self.eid_log), std::mem::take(&mut self.cochannel), self.cochannel_at);
             *self = Self::default();
             self.fibs = fibs;
             self.fig_count = fig_count;
             self.revision = revision + 1;
+            self.eid_log = eid_log;
+            self.cochannel = cochannel;
+            self.cochannel_at = cochannel_at;
         }
         self.pending_eid = None;
         if !self.recovered {
@@ -387,6 +417,44 @@ impl FigParser {
             e.eid = Some(eid);
             e.change_flags = change;
             e.alarm = alarm;
+            self.changed();
+        }
+    }
+
+    /// One more EId of a received FIG 0/0: which ones kept coming lately.
+    fn note_eid(&mut self, eid: u16) {
+        let now = self.fibs;
+        self.eid_log.push_back((now, eid));
+        while self.eid_log.front().is_some_and(|&(t, _)| now - t > COCHANNEL_FIBS) {
+            self.eid_log.pop_front();
+        }
+        let mut counts: Vec<(u16, u32)> = Vec::new();
+        let mut changes = 0;
+        let mut last = None;
+        for &(_, e) in &self.eid_log {
+            match counts.iter_mut().find(|c| c.0 == e) {
+                Some(c) => c.1 += 1,
+                None => counts.push((e, 1)),
+            }
+            changes += (last.is_some_and(|l| l != e)) as u32;
+            last = Some(e);
+        }
+        // (a multiplex given a new EId changes once: not two of them)
+        let mut both: Vec<u16> = counts.iter().filter(|c| c.1 >= COCHANNEL_EACH).map(|c| c.0).collect();
+        if both.len() < 2 || changes < COCHANNEL_CHANGES {
+            both.clear();
+        }
+        both.sort();
+        if both.is_empty() {
+            // (gone only after a while without them)
+            if self.cochannel.is_empty() || now - self.cochannel_at <= COCHANNEL_HOLD_FIBS {
+                return;
+            }
+        } else {
+            self.cochannel_at = now;
+        }
+        if both != self.cochannel {
+            self.cochannel = both;
             self.changed();
         }
     }
@@ -1481,6 +1549,51 @@ mod tests {
 
     fn fig0_0() -> Vec<u8> {
         vec![0x05, 0x00, 0x4D, 0x62, 0x00, 0x00]
+    }
+
+    /// FIG 0/0 of the EId `eid`.
+    fn fig0_0_of(eid: u16) -> Vec<u8> {
+        vec![0x05, 0x00, (eid >> 8) as u8, eid as u8, 0x00, 0x00]
+    }
+
+    #[test]
+    fn two_multiplexes_on_the_channel_are_told_by_their_eids() {
+        // (two multiplexes, the one after the other, a few FIBs apart)
+        let mut p = FigParser::new();
+        for k in 0..40 {
+            let eid = if k % 3 == 0 { 0x1A2C } else { 0x1A2B };
+            p.parse_fib(&fib(&[fig0_0_of(eid)]));
+            for _ in 0..5 {
+                p.parse_fib(&fib(&[]));
+            }
+        }
+        assert_eq!(p.cochannel, vec![0x1A2B, 0x1A2C]);
+        // one of them alone for a while: still two
+        for _ in 0..300 {
+            p.parse_fib(&fib(&[fig0_0_of(0x1A2B)]));
+            for _ in 0..5 {
+                p.parse_fib(&fib(&[]));
+            }
+        }
+        assert_eq!(p.cochannel, vec![0x1A2B, 0x1A2C]);
+        // ...and for long: one multiplex again
+        for _ in 0..700 {
+            p.parse_fib(&fib(&[fig0_0_of(0x1A2B)]));
+            for _ in 0..5 {
+                p.parse_fib(&fib(&[]));
+            }
+        }
+        assert!(p.cochannel.is_empty());
+    }
+
+    #[test]
+    fn a_multiplex_given_a_new_eid_is_one_multiplex() {
+        let mut p = FigParser::new();
+        for k in 0..40 {
+            p.parse_fib(&fib(&[fig0_0_of(if k < 20 { 0x1A2B } else { 0x1A2D })]));
+        }
+        assert!(p.cochannel.is_empty());
+        assert_eq!(p.ensemble.eid, Some(0x1A2D));
     }
 
     /// FIG 0/2 with one DAB+ audio service on `subch`.

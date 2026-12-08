@@ -240,8 +240,13 @@ impl Radio {
                     && self.ensemble_changed.elapsed() > Duration::from_millis(2500);
                 // a synced ensemble with FIC errors gets more time to complete its labels
                 let weak = self.signal.synced && self.signal.fib_error_rate > 0.01;
+                let mixed = self.signal.interference || !self.signal.cochannel.is_empty();
                 if (!self.signal.signal && elapsed > no_signal) || (!self.signal.synced && elapsed > no_sync) {
                     other_gain = true;
+                } else if mixed && elapsed > Duration::from_millis(7000) {
+                    // (two multiplexes on the channel: what is read is of neither)
+                    log::info!("scan: {} a second multiplex on the channel, nothing recorded", scan.channels[scan.index]);
+                    next = true;
                 } else if complete
                     && elapsed > Duration::from_millis(3000)
                     // (over the air its TII too: the first result comes about 3 s after the
@@ -399,6 +404,9 @@ impl Radio {
     /// The multiplex of the channel being left, when its name and at least one
     /// station came through: into the list as an incomplete one, counted as found.
     fn scan_keep_partial(&mut self) {
+        if self.signal_mixed() {
+            return;
+        }
         let ens = self.ensemble.clone();
         let (Some(eid), Some(label)) = (ens.eid, ens.label.as_ref()) else { return };
         if !ens.services.values().any(|s| s.is_audio() && s.label.is_some()) {

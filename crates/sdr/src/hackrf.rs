@@ -421,6 +421,7 @@ impl InputDevice for HackRf {
             return Err(error(api, "hackrf_set_freq", r));
         }
         sh.level.restart();
+        sh.agc.lock().unwrap().new_channel();
         self.frequency = frequency;
         Ok(())
     }
