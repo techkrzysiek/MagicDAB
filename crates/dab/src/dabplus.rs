@@ -452,6 +452,11 @@ impl SuperframeDecoder {
     /// sure bytes erased, then with the competing decodings put in. With the
     /// soft bits of the frames (`soft`, the frame just pushed its newest), what
     /// is still wrong then is decoded a second time (`feedback`).
+    /// The bitrate its frames are cut for (kbit/s).
+    pub fn bitrate(&self) -> u16 {
+        (self.frame_len / 3) as u16
+    }
+
     pub fn push_soft(
         &mut self,
         frame: &[u8],

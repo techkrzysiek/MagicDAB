@@ -247,6 +247,9 @@ pub struct AudioDecoder {
     out_tail: Vec<f32>,
     faded: Option<usize>,
     played: bool,
+    /// Its superframes were cut anew for the size the stream gave the
+    /// sub-channel before the FIC told it (see push_dabplus).
+    resized_early: bool,
 }
 
 /// The audio of a DAB+ superframe header.
@@ -301,6 +304,7 @@ impl AudioDecoder {
             out_tail: Vec::new(),
             faded: None,
             played: false,
+            resized_early: false,
         };
         // MOT slideshow is almost always carried with X-PAD AppTy 12
         d.register_xpad_app(12);
@@ -322,9 +326,16 @@ impl AudioDecoder {
     /// goes on. A fresh decoder would mute its first two access units (about
     /// 40 ms of silence heard at every reconfiguration, 08.12); this one keeps
     /// its AAC decoder while the format stays, so the sound carries on.
+    /// Its superframes already cut for this bitrate by the stream (a
+    /// sub-channel that shrank early, see push_dabplus) go on as they are.
     pub fn restart_frames(&mut self, bitrate: u16) {
+        let early = std::mem::take(&mut self.resized_early);
         match &mut self.kind {
-            Kind::DabPlus { sf, .. } => *sf = SuperframeDecoder::new(bitrate),
+            Kind::DabPlus { sf, .. } => {
+                if !(early && sf.bitrate() == bitrate) {
+                    new_superframes(sf, bitrate);
+                }
+            }
             Kind::Mp2 { buf, .. } => buf.clear(),
         }
         self.announce_format = true;
@@ -625,6 +636,16 @@ impl AudioDecoder {
     ) {
         let mut aus: Vec<(AacFormat, Vec<u8>, bool)> = Vec::new();
         if let Kind::DabPlus { sf, .. } = &mut self.kind {
+            // A stream (ETI, EDI) carries the sub-channel at the size it has
+            // now, the FIC may still tell the old one: a sub-channel that
+            // shrinks in place takes its new codewords 15 CIFs before the
+            // change (EN 300 401 annex D, case e). Dropped as frames of a
+            // wrong size, they were 0.4 s of silence at every such change.
+            let len = frame.len();
+            if len != sf.bitrate() as usize * 3 && len > 0 && len % 24 == 0 {
+                new_superframes(sf, (len / 3) as u16);
+                self.resized_early = true;
+            }
             sf.push_soft(frame, margins, fixes, soft, |fmt, au| aus.push((fmt, au.data.to_vec(), au.crc_ok)));
             let st = sf.stats;
             self.stats.au_ok = st.au_ok;
@@ -837,6 +858,14 @@ impl AudioDecoder {
     }
 }
 
+/// Superframes cut for another bitrate; the counts go on (the page reads a
+/// station with frames but no audio unit counted as one sending no audio).
+fn new_superframes(sf: &mut SuperframeDecoder, bitrate: u16) {
+    let stats = sf.stats;
+    *sf = SuperframeDecoder::new(bitrate);
+    sf.stats = stats;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -862,5 +891,38 @@ mod tests {
         let mix: Vec<f32> = (0..low.len()).map(|i| low[i] + mid[i] + top[i]).collect();
         assert!(!whistle(&mix, 2));
         assert!(!whistle(&[0.0; 3840], 2));
+    }
+
+    fn bitrate(a: &AudioDecoder) -> u16 {
+        match &a.kind {
+            Kind::DabPlus { sf, .. } => sf.bitrate(),
+            Kind::Mp2 { .. } => 0,
+        }
+    }
+
+    #[test]
+    fn a_changed_sub_channel_keeps_the_audio_unit_counts() {
+        let mut a = AudioDecoder::new(true, 96);
+        if let Kind::DabPlus { sf, .. } = &mut a.kind {
+            sf.stats.au_ok = 500;
+            sf.stats.au_errors = 3;
+        }
+        a.restart_frames(64);
+        assert_eq!(bitrate(&a), 64);
+        let st = a.dabplus_stats().unwrap();
+        assert_eq!((st.au_ok, st.au_errors), (500, 3));
+    }
+
+    #[test]
+    fn a_stream_with_the_sub_channel_at_another_size_is_followed() {
+        // 192 kbit/s by the FIC, 136 in the stream (shrunk 15 CIFs early)
+        let mut a = AudioDecoder::new(true, 192);
+        let mut out = Vec::new();
+        a.push(&[0u8; 136 * 3], &mut out);
+        assert_eq!(bitrate(&a), 136);
+        a.push(&[0u8; 100], &mut out);
+        assert_eq!(bitrate(&a), 136, "not a size of DAB+ frames");
+        a.restart_frames(136);
+        assert_eq!(bitrate(&a), 136);
     }
 }
