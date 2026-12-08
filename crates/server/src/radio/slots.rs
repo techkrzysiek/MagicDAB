@@ -336,6 +336,13 @@ impl Slot {
                 v["input"] = json!("file");
                 v
             }
+            // an ETI/EDI stream as on the main receiver (outgoing.rs): the pages show a
+            // network mark instead of signal bars
+            (Input::Stream(_), _) => {
+                let mut v = signal_json(&self.signal, &dev);
+                v["input"] = json!("eti");
+                v
+            }
             _ => signal_json(&self.signal, &dev),
         }
     }
