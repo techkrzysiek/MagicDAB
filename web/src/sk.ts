@@ -144,6 +144,7 @@ export const sk = {
   mux_tune: "Naladiť tento multiplex",
   mux_empty: "Zatiaľ žiadne stanice v zozname",
   mux_src_recording: "Nahrávka",
+  mux_src_net_help: "Tento multiplex prichádza cez internet (stream ETI/EDI), nie z antény tohto prijímača.",
   no_favorites: "Zatiaľ žiadne obľúbené: ťuknite na srdce vedľa stanice",
   details: "Podrobnosti",
   more_title: "Viac",

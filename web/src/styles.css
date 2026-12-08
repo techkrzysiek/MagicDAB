@@ -988,6 +988,34 @@ input[type='range'] {
   pointer-events: none;
 }
 
+/* a short text (Tip): as wide as it is, up to a few words a line */
+.tip-pop.tip-text {
+  display: block;
+  width: max-content;
+  max-width: min(280px, calc(100vw - 32px));
+  padding: 8px 11px;
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.tip-pop.tip-text::before {
+  top: -6px;
+  left: 9px;
+  width: 10px;
+  height: 10px;
+}
+
+.tip-pop.tip-end {
+  left: auto;
+  right: -6px;
+}
+
+.tip-pop.tip-end::before {
+  left: auto;
+  right: 12px;
+}
+
 /* the little arrow to the badge */
 .tip-pop::before {
   content: '';
@@ -1631,6 +1659,29 @@ input[type='range'] {
   width: 36px;
   height: 36px;
   flex: none;
+}
+
+/* a multiplex from an ETI/EDI stream: a network mark on the corner of its logo */
+.sl-head .sl-logo {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+}
+
+.sl-head .mux-net {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: var(--bg-light);
+  border: 1px solid var(--divider);
+  color: var(--text);
+  cursor: help;
 }
 
 .sl-head .ens-name {

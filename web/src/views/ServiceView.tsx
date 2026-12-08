@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react'
-import { ArrowLeftRight, ChevronLeft, ChevronRight, Globe, ImageOff, Link2, ListTree, Loader2, Lock, Megaphone, Music2 } from 'lucide-react'
+import { ArrowLeftRight, ChevronLeft, ChevronRight, Globe, ImageOff, Link2, ListTree, Loader2, Lock, Megaphone, Music2, Network } from 'lucide-react'
 import { useStore, useChannelAllowed } from '../store'
 import type { SlideProgress } from '../store'
 import { useT } from '../i18n'
-import { Logo, Flag, FavStar, CacheTag, SignalBars, useDismiss, scrollIntoList, safeUrl } from '../components/common'
+import { Logo, Flag, FavStar, CacheTag, SignalBars, Tip, useDismiss, scrollIntoList, safeUrl } from '../components/common'
 import { TuneLockButton } from '../components/TuneDialog'
 import { selectService, tune, stepChannel, tuningLocked } from '../actions'
 import { startRecording, stopRecording } from '../audio/recorder'
@@ -714,7 +714,19 @@ function ServiceList() {
   return (
     <div>
       <div className="sl-head">
-        {ensemble.valid ? <Logo label={ensemble.label ?? ''} sid={ensemble.eid ?? 0} small /> : <span className="logo-space" />}
+        {ensemble.valid ? (
+          <span className="sl-logo">
+            <Logo label={ensemble.label ?? ''} sid={ensemble.eid ?? 0} small />
+            {/* (a multiplex from an ETI/EDI stream, not from the antenna: a network mark on its logo) */}
+            {!!state?.channel && (state?.mappedChannels ?? EMPTY).includes(state.channel) && !(state?.recordedChannels ?? EMPTY).includes(state.channel) && (
+              <Tip className="mux-net" text={t('mux_src_net_help')}>
+                <Network size={11} aria-hidden="true" />
+              </Tip>
+            )}
+          </span>
+        ) : (
+          <span className="logo-space" />
+        )}
         <div className="ens-name">{ensemble.valid ? ensemble.label : state?.channel ? '…' : ''}</div>
       </div>
       <ChannelRow />

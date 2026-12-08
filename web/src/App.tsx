@@ -581,7 +581,17 @@ function StatusBar() {
       <div className="sb-side">
         {playback && <History size={15} className="pb-mark" aria-label={t('playback_title')} />}
         <SignalMark signal={signal} level={lvl} />
-        <span title={signal?.input === 'dongle' ? `${t('snr')}, DTR-100` : playback ? t('playback_signal_help') : t('snr')}>
+        <span
+          title={
+            signal?.input === 'dongle'
+              ? `${t('snr')}, DTR-100`
+              : playback
+                ? t('playback_signal_help')
+                : signal?.input === 'eti'
+                  ? t('mux_src_net_help')
+                  : t('snr')
+          }
+        >
           <span className="sr-only">{t('signal_sr')} </span>
           {signalText(signal, t)}
         </span>

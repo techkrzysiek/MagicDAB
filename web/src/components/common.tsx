@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from 'react'
+import { useEffect, type ReactNode, type RefObject } from 'react'
 import { Heart } from 'lucide-react'
 import { useStore } from '../store'
 import { dateTime, initials, playingService, serviceColor, whenShort } from '../util'
@@ -125,6 +125,20 @@ export function ViewHeader() {
         <div>{ensemble.channel ?? ''}</div>
       </div>
     </div>
+  )
+}
+
+/** A short text in our own tooltip (the card of .tip-pop), not the browser's
+ *  title: on hover, or on focus from the keyboard. `end`: the card goes to the
+ *  left of its anchor (one near the right edge of its panel). */
+export function Tip({ text, className, end, children }: { text: string; className?: string; end?: boolean; children: ReactNode }) {
+  return (
+    <span className={'tip-anchor' + (className ? ' ' + className : '')} tabIndex={0} aria-label={text}>
+      {children}
+      <span className={'tip-pop tip-text' + (end ? ' tip-end' : '')} role="tooltip">
+        {text}
+      </span>
+    </span>
   )
 }
 

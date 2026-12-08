@@ -144,6 +144,7 @@ export const es = {
   mux_tune: "Sintonizar este múltiplex",
   mux_empty: "Aún no hay emisoras en la lista",
   mux_src_recording: "Grabación",
+  mux_src_net_help: "Este múltiplex llega por Internet (un flujo ETI/EDI), no por la antena de este receptor.",
   no_favorites: "Aún no hay favoritas: toca el corazón junto a una emisora",
   details: "Detalles",
   more_title: "Más",

@@ -144,6 +144,7 @@ export const nl = {
   mux_tune: "Deze multiplex afstemmen",
   mux_empty: "Nog geen stations in de lijst",
   mux_src_recording: "Opname",
+  mux_src_net_help: "Deze multiplex komt via internet (een ETI/EDI-stream), niet via de antenne van deze ontvanger.",
   no_favorites: "Nog geen favorieten: tik op het hartje naast een station",
   details: "Details",
   more_title: "Meer",

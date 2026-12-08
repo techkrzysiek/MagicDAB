@@ -144,6 +144,7 @@ export const hr = {
   mux_tune: "Ugodi ovaj multipleks",
   mux_empty: "Još nema postaja na popisu",
   mux_src_recording: "Snimka",
+  mux_src_net_help: "Ovaj multipleks dolazi preko interneta (ETI/EDI stream), a ne s antene ovog prijemnika.",
   no_favorites: "Još nema favorita: dodirnite srce pokraj postaje",
   details: "Pojedinosti",
   more_title: "Više",

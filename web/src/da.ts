@@ -144,6 +144,7 @@ export const da = {
   mux_tune: "Stil ind på denne multiplex",
   mux_empty: "Ingen stationer på listen endnu",
   mux_src_recording: "Optagelse",
+  mux_src_net_help: "Denne multiplex kommer via internettet (en ETI/EDI-stream), ikke fra denne modtagers antenne.",
   no_favorites: "Ingen favoritter endnu: tryk på hjertet ved en station",
   details: "Detaljer",
   more_title: "Mere",

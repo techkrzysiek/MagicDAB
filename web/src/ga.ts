@@ -137,6 +137,7 @@ export const ga = {
   mux_tune: "Tiúin chuig an ilphléacs seo",
   mux_empty: "Gan stáisiúin ar an liosta fós",
   mux_src_recording: "Taifeadadh",
+  mux_src_net_help: "Tagann an ilphléacs seo thar an idirlíon (sruth ETI/EDI), ní ó aeróg an ghlacadóra seo.",
   no_favorites: "Gan cheanáin fós: tapáil an croí in aice le stáisiún",
   details: "Mionsonraí",
   more_title: "Tuilleadh",

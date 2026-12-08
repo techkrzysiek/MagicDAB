@@ -142,6 +142,7 @@ export const de = {
   mux_tune: "Diesen Multiplex einstellen",
   mux_empty: "Noch keine Sender in der Liste",
   mux_src_recording: "Aufzeichnung",
+  mux_src_net_help: "Dieser Multiplex kommt über das Internet (ein ETI/EDI-Stream), nicht über die Antenne dieses Empfängers.",
   no_favorites: "Noch keine Favoriten: Herz neben einem Sender antippen",
   details: "Details",
   more_title: "Mehr",

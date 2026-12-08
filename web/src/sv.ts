@@ -144,6 +144,7 @@ export const sv = {
   mux_tune: "Ställ in den här multiplexen",
   mux_empty: "Inga stationer i listan ännu",
   mux_src_recording: "Inspelning",
+  mux_src_net_help: "Den här multiplexen kommer via internet (en ETI/EDI-ström), inte från den här mottagarens antenn.",
   no_favorites: "Inga favoriter ännu: tryck på hjärtat vid en station",
   details: "Detaljer",
   more_title: "Mer",

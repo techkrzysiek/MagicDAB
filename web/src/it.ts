@@ -144,6 +144,7 @@ export const it = {
   mux_tune: "Sintonizza questo multiplex",
   mux_empty: "Ancora nessuna stazione nell'elenco",
   mux_src_recording: "Registrazione",
+  mux_src_net_help: "Questo multiplex arriva via Internet (un flusso ETI/EDI), non dall'antenna di questo ricevitore.",
   no_favorites: "Ancora nessun preferito: tocca il cuore accanto a una stazione",
   details: "Dettagli",
   more_title: "Altro",

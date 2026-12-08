@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeftRight, ChevronDown, ChevronRight, Lock, Search, X } from 'lucide-react'
 import { useStore, load, save, useChannelAllowed, fixedChannelOf } from '../store'
 import { useT } from '../i18n'
-import { Logo, FavStar, SignalBars, scrollIntoList } from '../components/common'
+import { Logo, FavStar, SignalBars, Tip, scrollIntoList } from '../components/common'
 import { selectService, tune, tuningLocked } from '../actions'
 import { ageShort, componentLabel, dlsKey, fullSid, hex, secondaries } from '../util'
 import type { EnsembleEntry, SecondaryEntry, ServiceEntry } from '../types'
@@ -425,7 +425,13 @@ export function StationBrowser({ full, panel }: { full?: boolean; panel?: boolea
                   <span className="mux-chip current-able">{e.channel}</span>
                   <span className="st-mux-name">{e.label}</span>
                   {mappedChannels.includes(e.channel) && (
-                    <span className="badge mux-src">{recordedChannels.includes(e.channel) ? t('mux_src_recording') : 'ETI/EDI'}</span>
+                    recordedChannels.includes(e.channel) ? (
+                      <span className="badge mux-src">{t('mux_src_recording')}</span>
+                    ) : (
+                      <Tip className="badge mux-src" text={t('mux_src_net_help')} end>
+                        ETI/EDI
+                      </Tip>
+                    )
                   )}
                   {fresh && e.snr > 0 && (
                     <span className="mux-signal">

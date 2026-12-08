@@ -144,6 +144,7 @@ export const cs = {
   mux_tune: "Naladit tento multiplex",
   mux_empty: "Zatím žádné stanice v seznamu",
   mux_src_recording: "Nahrávka",
+  mux_src_net_help: "Tento multiplex přichází přes internet (stream ETI/EDI), ne z antény tohoto přijímače.",
   no_favorites: "Zatím žádné oblíbené: klepněte na srdce vedle stanice",
   details: "Podrobnosti",
   more_title: "Více",
