@@ -483,16 +483,16 @@ impl Radio {
         }
         let pm = json!({"type": "tiiPairs", "pairs": pairs.iter().map(|p| r1(*p)).collect::<Vec<_>>()});
         self.hub.broadcast(text(&pm), |c| c.subs.tii_pairs && c.on_main());
+        let decoded: Vec<String> = self.tii_codes.iter().map(|c| format!("{}-{}", c.main, c.sub)).collect();
         if let Some(scan) = self.scan.as_mut() {
             scan.tii_results += 1;
-            for c in &self.tii_codes {
-                let code = format!("{}-{}", c.main, c.sub);
-                let n = scan.tii_count.entry(code.clone()).or_insert(0);
-                *n += 1;
-                if *n >= TII_CONFIRM && !scan.tii.contains(&code) {
+            for code in confirm_tii(&mut scan.tii_count, &decoded) {
+                if !scan.tii.contains(&code) {
                     scan.tii.push(code);
                 }
-                if let Some(dx) = scan.dx.as_mut() {
+            }
+            if let Some(dx) = scan.dx.as_mut() {
+                for c in &self.tii_codes {
                     let e = dx.tii.entry((c.main, c.sub)).or_insert(f32::MIN);
                     *e = e.max(c.level_db);
                 }
@@ -501,15 +501,7 @@ impl Radio {
             // tuned by hand: the codes join the multiplex's entry of the
             // station list, which the server map gets (scans: scan.rs)
             if let (Some(ch), Some(eid)) = (self.channel.clone(), self.ensemble.eid) {
-                let mut codes: Vec<String> = Vec::new();
-                for c in &self.tii_codes {
-                    let code = format!("{}-{}", c.main, c.sub);
-                    let n = self.tii_count.entry(code.clone()).or_insert(0);
-                    *n += 1;
-                    if *n >= TII_CONFIRM {
-                        codes.push(code);
-                    }
-                }
+                let codes = confirm_tii(&mut self.tii_count, &decoded);
                 if self.service_list.heard(&ch, eid, self.signal.snr, &codes) {
                     self.service_list.save(&self.data_dir);
                     self.hub.broadcast_all(text(&self.service_list_json()));

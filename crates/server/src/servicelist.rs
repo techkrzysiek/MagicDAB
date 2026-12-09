@@ -3,7 +3,7 @@
 use magicdab_dab::audio::AudioFormat;
 use magicdab_dab::ensemble::{Ensemble, Service};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -147,10 +147,31 @@ pub struct EnsembleEntry {
 pub const GONE_AFTER: i64 = 24 * 3600;
 /// TII codes an entry keeps (the ones heard last).
 const TII_KEPT: usize = 16;
-/// A TII code joins an entry once decoded in this many results of one
+/// A TII code joins an entry once decoded in this many results in a row of one
 /// reception (a scan's look at the channel, a tuning): a code made up once
-/// (two transmitters of one comb, noise on a weak code) is not one.
+/// (two transmitters of one comb, noise on a weak code) is not one. In a row:
+/// counted over a whole tuning, two results anywhere in an hour of listening
+/// let in codes sitting at the threshold (a strong transmitter whose TII
+/// carriers come distorted: energy on the combs beside its own, 27 dB under
+/// it, made a code in 4 of 144 results, with another main each time, never
+/// in two results in a row).
 pub const TII_CONFIRM: u32 = 2;
+
+/// Counts, per code, the results in a row it was decoded in (`counts`; a
+/// result without it starts it again) and returns the codes of this result
+/// that reached TII_CONFIRM.
+pub fn confirm_tii(counts: &mut HashMap<String, u32>, codes: &[String]) -> Vec<String> {
+    counts.retain(|c, _| codes.contains(c));
+    codes
+        .iter()
+        .filter(|c| {
+            let n = counts.entry((*c).clone()).or_insert(0);
+            *n += 1;
+            *n >= TII_CONFIRM
+        })
+        .cloned()
+        .collect()
+}
 /// A code not heard for this long leaves the entry, once the multiplex is heard.
 const TII_FORGET: i64 = 30 * 86400;
 pub const GONE_MISSES: u32 = 10;
@@ -535,6 +556,20 @@ mod tests {
         assert!(l.heard("11B", mux().eid.unwrap(), 19.0, &many));
         assert_eq!((l.ensembles[0].tii.len(), l.ensembles[0].tii[0].as_str()), (TII_KEPT, "1-5"));
         assert_eq!(l.ensembles[0].tii_heard.len(), TII_KEPT);
+    }
+
+    #[test]
+    fn a_code_counts_only_in_results_in_a_row() {
+        let mut counts = HashMap::new();
+        let r = |c: &[&str]| c.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // the transmitter in every result, a made-up code now and then
+        let results = [r(&["7-1"]), r(&["7-1", "14-18"]), r(&["7-1"]), r(&["7-1", "14-18"]), r(&["7-1", "22-20"]), r(&["7-1"])];
+        let confirmed: Vec<Vec<String>> = results.iter().map(|codes| confirm_tii(&mut counts, codes)).collect();
+        assert_eq!(confirmed, vec![r(&[]), r(&["7-1"]), r(&["7-1"]), r(&["7-1"]), r(&["7-1"]), r(&["7-1"])]);
+        // a weak code in two results in a row is in; after a gap it needs two again
+        for (codes, want) in [(r(&["7-1", "9-3"]), r(&["7-1"])), (r(&["9-3"]), r(&["9-3"])), (r(&[]), r(&[])), (r(&["9-3"]), r(&[]))] {
+            assert_eq!(confirm_tii(&mut counts, &codes), want);
+        }
     }
 
     #[test]
