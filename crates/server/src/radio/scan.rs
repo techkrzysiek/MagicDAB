@@ -2,8 +2,53 @@
 //! results (CSV).
 
 use super::*;
+use rand::seq::SliceRandom;
+
+/// A channel whose last LOCAL_SCANS scans all found a multiplex at LOCAL_SNR_DB
+/// or more holds a strong local: nothing from afar comes through on it, so the
+/// background and DX scans visit it only every LOCAL_EVERY-th pass (the station
+/// list and the server map still get it), and spend the time on the others.
+const LOCAL_SCANS: usize = 3;
+const LOCAL_SNR_DB: f32 = 20.0;
+const LOCAL_EVERY: u64 = 3;
+
+/// The channels of one pass of a background or DX scan: every channel once, in
+/// a new random order each pass (a scan cut short by a listener no longer
+/// always leaves the top of the band out, and the channel after a strong
+/// local is not always the one tuned while the gain recovers), the strong
+/// locals left out unless `with_locals` (or unless there is nothing else).
+fn pass_order<R: rand::Rng + ?Sized>(pool: &[String], local: impl Fn(&str) -> bool, with_locals: bool, rng: &mut R) -> Vec<String> {
+    let mut order: Vec<String> = pool.iter().filter(|c| with_locals || !local(c)).cloned().collect();
+    if order.is_empty() {
+        order = pool.to_vec();
+    }
+    order.shuffle(rng);
+    order
+}
+
+/// The last scans of a channel (their SNR, 0 for nothing found) say a strong local.
+fn is_local(history: &[f32]) -> bool {
+    history.len() >= LOCAL_SCANS && history.iter().all(|&snr| snr >= LOCAL_SNR_DB)
+}
 
 impl Radio {
+    /// The channels of the next pass of a background or DX scan.
+    fn new_pass(&mut self, pool: &[String]) -> Vec<String> {
+        let with_locals = self.scan_passes % LOCAL_EVERY == 0;
+        self.scan_passes += 1;
+        let history = &self.channel_snr;
+        pass_order(pool, |c| history.get(c).is_some_and(|h| is_local(h)), with_locals, &mut rand::rng())
+    }
+
+    /// What a scan found on a channel (the SNR, 0 for nothing).
+    fn note_channel_snr(&mut self, channel: String, snr: f32) {
+        let h = self.channel_snr.entry(channel).or_default();
+        h.push(snr);
+        if h.len() > LOCAL_SCANS {
+            h.remove(0);
+        }
+    }
+
     pub(super) fn start_scan(&mut self, silent: bool) {
         self.start_scan_with(silent, None, None, Vec::new());
     }
@@ -83,16 +128,27 @@ impl Radio {
                 return false;
             }
         }
+        // a background or DX scan over the air: passes in a new order, most of
+        // them without the strong locals
+        let over_air = !matches!(self.settings.device, DeviceConfig::RawFile { .. } | DeviceConfig::None);
+        let pool = ((silent || dx.is_some()) && over_air).then(|| channels.clone());
+        let mut left_out = 0;
+        if let Some(p) = &pool {
+            channels = self.new_pass(p);
+            left_out = p.len() - channels.len();
+        }
         log::info!(
-            "{} started ({} channels{})",
+            "{} started ({} channels{}{})",
             if dx.is_some() { "DX scan" } else { "band scan" },
             channels.len(),
-            if silent { ", background" } else { "" }
+            if silent { ", background" } else { "" },
+            if left_out > 0 { format!(", strong local channels left for a later pass: {left_out}") } else { String::new() }
         );
         let return_to = self.channel.clone().map(|c| (c, self.main_service));
         self.scan = Some(BandScan {
             channels,
             index: 0,
+            pool,
             phase: ScanPhase::Settle,
             since: Instant::now(),
             found: 0,
@@ -124,8 +180,9 @@ impl Radio {
         // (clips of a scan cut short are not finished)
         self.clips.clear();
         if scan.dx.is_none() && scan.index >= scan.channels.len() {
-            // the whole band: what each channel gave, received on air
-            let channels: Vec<Value> = scan
+            // the whole band: what each channel gave, received on air (in the
+            // order of the band, whatever the order of the pass)
+            let mut channels: Vec<Value> = scan
                 .report
                 .into_iter()
                 .filter(|c| {
@@ -134,6 +191,7 @@ impl Radio {
                         .is_some_and(|ch| crate::servermap::source(&self.settings, ch) == "air" && !magicdab_dab::consts::is_cable(ch))
                 })
                 .collect();
+            channels.sort_by_key(|c| c["channel"].as_str().and_then(magicdab_dab::consts::channel_frequency));
             if !channels.is_empty() {
                 self.server_map.send_scan(json!({"started": scan.started, "finished": now(), "channels": channels}));
             }
@@ -361,6 +419,16 @@ impl Radio {
                     );
                 }
             }
+            // (what the channel gave: the strong locals are left out of later passes)
+            if let Some(s) = self.scan.as_ref() {
+                let best = match s.dx.as_ref() {
+                    Some(dx) if self.ensemble.eid.is_some() => dx.snr,
+                    Some(_) => 0.0,
+                    None => s.found_here.iter().filter_map(|f| f["snr"].as_f64()).fold(0.0, f64::max) as f32,
+                };
+                let ch = s.channels[s.index].clone();
+                self.note_channel_snr(ch, best);
+            }
             let scan = self.scan.as_mut().unwrap();
             let found = std::mem::take(&mut scan.found_here);
             scan.report.push(json!({"channel": scan.channels[scan.index], "found": found}));
@@ -390,7 +458,12 @@ impl Radio {
                 }
                 scan.index = 0;
                 let started = scan.started;
+                let pool = scan.pool.clone();
                 self.save_dx_logs(started);
+                if let Some(p) = pool {
+                    let order = self.new_pass(&p);
+                    self.scan.as_mut().unwrap().channels = order;
+                }
             }
             let scan = self.scan.as_mut().unwrap();
             scan.phase = ScanPhase::Settle;
@@ -797,5 +870,54 @@ mod gain_ladder_tests {
         assert_eq!(db, [44.5, 49.6, 33.8, 25.4, 16.6, 8.7, 2.7]);
         // at the top: only lower ones
         assert_eq!(scan_gain_ladder(&gains, 28).iter().map(|&i| gains[i]).next(), Some(43.4));
+    }
+}
+
+#[cfg(test)]
+mod pass_tests {
+    use super::*;
+    use rand::SeedableRng;
+
+    fn band() -> Vec<String> {
+        ["5A", "5B", "5C", "5D", "6A", "11C", "12A", "12B", "12C", "12D"].iter().map(|c| c.to_string()).collect()
+    }
+
+    #[test]
+    fn a_pass_takes_every_channel_once_in_a_new_order() {
+        let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+        let pool = band();
+        let a = pass_order(&pool, |_| false, false, &mut rng);
+        let b = pass_order(&pool, |_| false, false, &mut rng);
+        for p in [&a, &b] {
+            let mut s = p.clone();
+            s.sort();
+            let mut all = pool.clone();
+            all.sort();
+            assert_eq!(s, all);
+        }
+        assert_ne!(a, b);
+        assert_ne!(a, pool);
+    }
+
+    #[test]
+    fn strong_locals_only_on_their_pass_and_when_nothing_else_is_left() {
+        let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+        let pool = band();
+        let local = |c: &str| c == "11C" || c == "12A";
+        let without = pass_order(&pool, local, false, &mut rng);
+        assert_eq!(without.len(), 8);
+        assert!(!without.iter().any(|c| local(c)));
+        assert_eq!(pass_order(&pool, local, true, &mut rng).len(), 10);
+        // (only locals chosen: they are scanned)
+        let only: Vec<String> = vec!["11C".into(), "12A".into()];
+        assert_eq!(pass_order(&only, local, false, &mut rng).len(), 2);
+    }
+
+    #[test]
+    fn a_local_is_strong_in_its_last_three_scans() {
+        assert!(!is_local(&[25.0, 27.0]));
+        assert!(is_local(&[25.0, 27.0, 20.0]));
+        assert!(!is_local(&[25.0, 0.0, 26.0]));
+        assert!(!is_local(&[19.9, 30.0, 30.0]));
     }
 }

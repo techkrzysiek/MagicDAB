@@ -232,6 +232,9 @@ pub struct DxResult {
 struct BandScan {
     channels: Vec<String>,
     index: usize,
+    /// A background or DX scan over the air: every channel it covers, each
+    /// pass taken from it in a new order (radio/scan.rs pass_order).
+    pool: Option<Vec<String>>,
     phase: ScanPhase,
     since: Instant,
     found: usize,
@@ -367,6 +370,11 @@ pub struct Radio {
     scan: Option<BandScan>,
     idle_since: Option<Instant>,
     last_idle_scan: Option<Instant>,
+    /// Passes of background and DX scans since the start, and the SNR of the
+    /// last scans of each channel (0 for nothing found): strong locals are left
+    /// out of most passes (radio/scan.rs).
+    scan_passes: u64,
+    channel_snr: HashMap<String, Vec<f32>>,
     /// Stations recorded for the server map, and when each was last.
     clips: HashMap<ServiceKey, crate::clips::ClipRecorder>,
     clip_times: crate::clips::ClipTimes,
@@ -693,6 +701,8 @@ impl Radio {
             last_public: Instant::now(),
             idle_since: None,
             last_idle_scan: None,
+            scan_passes: 0,
+            channel_snr: HashMap::new(),
             clips: HashMap::new(),
             clip_times,
             activity: HashMap::new(),
