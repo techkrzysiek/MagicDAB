@@ -1204,4 +1204,11 @@ export const bg = {
   tii_show_plot: "Покажи TII диаграмата",
   svc_split_hint: "Плъзнете, за да промените ширината; двоен клик я връща",
   log_jump_end: "Към най-новите редове",
+  // TII transmitter database source information
+  txdb_info_open: 'Информация за базата данни с предаватели',
+  txdb_info_close: 'Затвори',
+  txdb_info_title: 'Източник на данните',
+  txdb_info_text: 'Базата данни с TII предаватели се основава на данни от DABLIST / FMLIST. Данните се изтеглят онлайн и се използват за идентифициране на предаватели в MagicDAB. Записите може да са непълни или остарели. Не се гарантира тяхната точност или пълнота.',
+  txdb_info_link: 'Посети DABLIST',
+
 }

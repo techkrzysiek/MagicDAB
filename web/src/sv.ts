@@ -1204,4 +1204,11 @@ export const sv = {
   tii_show_plot: "Visa TII-diagrammet",
   svc_split_hint: "Dra för att ändra bredden, dubbelklicka för att återställa",
   log_jump_end: "Gå till de senaste raderna",
+  // TII transmitter database source information
+  txdb_info_open: 'Information om sändardatabasen',
+  txdb_info_close: 'Stäng',
+  txdb_info_title: 'Datakälla',
+  txdb_info_text: 'TII-sändardatabasen baseras på data från DABLIST / FMLIST. Uppgifterna hämtas online och används för att identifiera sändare i MagicDAB. Poster kan vara ofullständiga eller inaktuella. Ingen garanti ges för riktighet eller fullständighet.',
+  txdb_info_link: 'Besök DABLIST',
+
 }

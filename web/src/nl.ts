@@ -1204,4 +1204,11 @@ export const nl = {
   tii_show_plot: "TII-diagram tonen",
   svc_split_hint: "Sleep om de breedte te wijzigen, dubbelklik om te herstellen",
   log_jump_end: "Naar de nieuwste regels",
+  // TII transmitter database source information
+  txdb_info_open: 'Informatie over de zenderdatabase',
+  txdb_info_close: 'Sluiten',
+  txdb_info_title: 'Gegevensbron',
+  txdb_info_text: 'De TII-zenderdatabase is gebaseerd op gegevens van DABLIST / FMLIST. De gegevens worden online opgehaald en gebruikt voor zenderidentificatie in MagicDAB. Vermeldingen kunnen onvolledig of verouderd zijn. Er wordt geen garantie gegeven voor de juistheid of volledigheid.',
+  txdb_info_link: 'Bezoek DABLIST',
+
 }

@@ -7077,3 +7077,63 @@ kbd + kbd {
   font-size: 12px;
 }
 
+
+
+/* TII transmitter database source information */
+.txdb-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.txdb-info-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.txdb-info-button {
+  width: 25px;
+  height: 25px;
+  padding: 3px;
+  color: var(--text-muted);
+}
+
+.txdb-info-button:hover {
+  color: var(--text);
+}
+
+.txdb-info-pop {
+  position: absolute;
+  top: calc(100% + 9px);
+  left: -8px;
+  z-index: 100;
+  width: min(390px, calc(100vw - 40px));
+  padding: 16px 38px 15px 16px;
+  background: var(--bg-light);
+  color: var(--text);
+  border: 1px solid var(--divider-soft);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.25), var(--shadow);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.5;
+  white-space: normal;
+}
+
+.txdb-info-pop p {
+  margin: 8px 0;
+}
+
+.txdb-info-pop a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.txdb-info-close {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 27px;
+  height: 27px;
+}

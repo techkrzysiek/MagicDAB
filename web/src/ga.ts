@@ -1196,4 +1196,11 @@ export const ga = {
   svc_split_hint: "Tarraing chun an leithead a athrú, déchliceáil chun é a athshocrú",
   sensitive_demod: "Dímhodhnóir níos íogaire (turgnamhach)",
   set_sensitive_demod_hint: "Láimhseálann sé comharthaí laga níos fearr, de ghnáth 0.3 go 0.5 dB, ar chostas thart ar an gcúigiú cuid níos mó oibre don phróiseálaí.",
+  // TII transmitter database source information
+  txdb_info_open: 'Eolas faoi bhunachar sonraí na dtarchuradóirí',
+  txdb_info_close: 'Dún',
+  txdb_info_title: 'Foinse na sonraí',
+  txdb_info_text: 'Tá bunachar sonraí na dtarchuradóirí TII bunaithe ar shonraí ó DABLIST / FMLIST. Faightear na sonraí ar líne agus úsáidtear iad chun tarchuradóirí a aithint in MagicDAB. D’fhéadfadh iontrálacha a bheith neamhiomlán nó as dáta. Ní thugtar aon ráthaíocht maidir le cruinneas ná iomláine.',
+  txdb_info_link: 'Tabhair cuairt ar DABLIST',
+
 }

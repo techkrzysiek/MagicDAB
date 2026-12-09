@@ -587,7 +587,7 @@ function Notices() {
     <div className="notices">
       {notices.map((n) => (
         <div key={n.id} className={'notice ' + n.level}>
-          {n.message.startsWith('txdb_imported:')
+          {(n.message.startsWith('txdb_imported:') || n.message.startsWith('txdb_updated:'))
             ? `${t('transmitters')}: ${n.message.split(':')[1]}`
             : t(n.message)}
         </div>

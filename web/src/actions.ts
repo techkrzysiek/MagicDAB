@@ -300,3 +300,7 @@ export function importTxDb(csv: string) {
     start = end
   }
 }
+
+export function updateTxDb() {
+  send({ type: 'txdbUpdate' })
+}

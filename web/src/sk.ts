@@ -1204,4 +1204,11 @@ export const sk = {
   tii_show_plot: "Zobraziť diagram TII",
   svc_split_hint: "Ťahaním zmeníte šírku, dvojklik ju obnoví",
   log_jump_end: "Prejsť na najnovšie riadky",
+  // TII transmitter database source information
+  txdb_info_open: 'Informácie o databáze vysielačov',
+  txdb_info_close: 'Zavrieť',
+  txdb_info_title: 'Zdroj údajov',
+  txdb_info_text: 'Databáza vysielačov TII vychádza z údajov DABLIST / FMLIST. Údaje sa získavajú online a používajú sa na identifikáciu vysielačov v programe MagicDAB. Záznamy môžu byť neúplné alebo zastarané. Za ich správnosť a úplnosť sa neposkytuje žiadna záruka.',
+  txdb_info_link: 'Navštíviť DABLIST',
+
 }

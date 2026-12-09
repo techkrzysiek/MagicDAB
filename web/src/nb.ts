@@ -1204,4 +1204,11 @@ export const nb = {
   tii_show_plot: "Vis TII-diagrammet",
   svc_split_hint: "Dra for å endre bredden, dobbeltklikk for å tilbakestille",
   log_jump_end: "Gå til de nyeste linjene",
+  // TII transmitter database source information
+  txdb_info_open: 'Informasjon om senderdatabasen',
+  txdb_info_close: 'Lukk',
+  txdb_info_title: 'Datakilde',
+  txdb_info_text: 'TII-senderdatabasen er basert på data fra DABLIST / FMLIST. Dataene hentes på nettet og brukes til å identifisere sendere i MagicDAB. Oppføringene kan være ufullstendige eller utdaterte. Det gis ingen garanti for nøyaktighet eller fullstendighet.',
+  txdb_info_link: 'Besøk DABLIST',
+
 }
