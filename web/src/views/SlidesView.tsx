@@ -15,6 +15,11 @@ export default function SlidesView() {
   const selected = useStore((s) => s.selected)
   const label = useStore((s) => playingService(s.ensemble, s.selected)?.label)
   const current = useStore((s) => (s.selected ? s.services[s.selected.sid]?.slide?.url : undefined))
+  // the last slide of an earlier reception (the server's cache): shown until live ones come
+  const cachedSlide = useStore((s) => {
+    const sl = s.selected ? s.services[s.selected.sid]?.slide : undefined
+    return sl?.cached ? sl : undefined
+  })
   const gallery = useStore((s) => s.gallery)
   const urls = useStore((s) => s.galleryUrls)
   const [open, setOpen] = useState<GallerySlide | null>(null)
@@ -53,7 +58,17 @@ export default function SlidesView() {
       <ViewHeader />
       <div className="view-body gallery">
         {label && <div className="section-title">{label}</div>}
-        {!slides.length && <div className="empty">{t('slides_none')}</div>}
+        {!slides.length && cachedSlide && (
+          <div className="gallery-grid">
+            <div className="gallery-tile" title={t('slide_cached_hint')}>
+              <img src={cachedSlide.url} alt={cachedSlide.contentName} />
+              <span className="hint">
+                {t('slide_cached')}, {whenShort(cachedSlide.received)}
+              </span>
+            </div>
+          </div>
+        )}
+        {!slides.length && !cachedSlide && <div className="empty">{t('slides_none')}</div>}
         {categories.map(([cat, c]) => (
           <div key={cat}>
             <div className="gallery-cat">{c.title?.trim() || t('slides_category').replace('{n}', String(cat))}</div>
