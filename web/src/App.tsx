@@ -314,7 +314,9 @@ function signalText(signal: Signal | null | undefined, t: (k: string) => string)
 function SignalMark({ signal, level }: { signal: Signal | null | undefined; level: number }) {
   if (signal?.input === 'eti') return <Network size={15} className="sig-virtual" aria-hidden="true" />
   if (signal?.input === 'file' && !signal.recorded) return null
-  return <SignalBars level={level} synced={!!signal?.synced} />
+  // (the SNR the bars stand for: the DTR-100's chip's, when it gives one)
+  const snr = signal?.input === 'dongle' ? signal.chipSnr : signal?.snr
+  return <SignalBars level={level} synced={!!signal?.synced} snr={snr} />
 }
 
 /** The bars: an ETI/EDI stream is perfect, a DX recording without its

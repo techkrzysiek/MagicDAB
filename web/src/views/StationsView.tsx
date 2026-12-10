@@ -95,7 +95,7 @@ function MuxChips({ muxes, current, onPick }: { muxes: MuxRef[]; current: string
               onPick(m.channel)
             }}
           >
-            {fresh && m.snr > 0 && <SignalBars level={snrLevel(m.snr)} synced />}
+            {fresh && m.snr > 0 && <SignalBars level={snrLevel(m.snr)} synced snr={m.snr} />}
             {m.channel}
           </button>
         )
@@ -435,7 +435,7 @@ export function StationBrowser({ full, panel }: { full?: boolean; panel?: boolea
                   )}
                   {fresh && e.snr > 0 && (
                     <span className="mux-signal">
-                      <SignalBars level={snrLevel(e.snr)} synced /> {e.snr.toFixed(1)} dB
+                      <SignalBars level={snrLevel(e.snr)} synced snr={e.snr} /> {e.snr.toFixed(1)} dB
                     </span>
                   )}
                   <span className="cnt">{e.services.length}</span>

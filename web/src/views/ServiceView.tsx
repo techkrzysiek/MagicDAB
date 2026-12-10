@@ -278,7 +278,7 @@ function MuxSignal({ snr, lastSeen }: { snr: number; lastSeen: number }) {
     <span className={'mux-signal' + (fresh ? '' : ' stale')} title={`${t('last_scan')}: ${dateTime(lastSeen)}`}>
       {fresh && snr > 0 && (
         <>
-          <SignalBars level={lvl} synced />
+          <SignalBars level={lvl} synced snr={snr} />
           <b>{snr.toFixed(1)} dB</b>
         </>
       )}

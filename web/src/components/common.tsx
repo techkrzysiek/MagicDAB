@@ -95,11 +95,16 @@ export function FavStar({ sid }: { sid: number }) {
   )
 }
 
-/** Four signal bars coloured by the reception quality. */
-export function SignalBars({ level, synced }: { level: number; synced: boolean }) {
+/** Below this SNR (dB) a decoded signal lights one bar: hardly anything gets through. */
+const FAINT_SNR = 3
+
+/** Four signal bars coloured by the reception quality. `snr`, where known:
+ *  a signal decoded at the very edge gets one bar (0 dB showed two). */
+export function SignalBars({ level, synced, snr }: { level: number; synced: boolean; snr?: number | null }) {
   const colors = ['var(--sig-none)', 'var(--sig-low)', 'var(--sig-mid)', 'var(--sig-good)']
   const c = colors[level] ?? colors[0]
-  const lit = synced ? level + 1 : level > 0 ? 1 : 0
+  const faint = synced && snr != null && snr < FAINT_SNR
+  const lit = !synced ? (level > 0 ? 1 : 0) : faint ? 1 : level + 1
   return (
     <span className="sigbars" aria-hidden="true">
       {[0, 1, 2, 3].map((i) => (
