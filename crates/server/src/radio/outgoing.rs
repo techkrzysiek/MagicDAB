@@ -154,6 +154,9 @@ impl Radio {
             "scan": self.scan.as_ref().map(|s| json!({
                 "running": true,
                 "silent": s.silent,
+                // (where a background scan goes back: a guest may pick a station
+                // of that multiplex with the tuner locked, actions.ts)
+                "returnTo": s.return_to.as_ref().map(|(c, _)| c.clone()),
                 "index": s.index,
                 "total": s.channels.len(),
                 "channel": s.channels.get(s.index),

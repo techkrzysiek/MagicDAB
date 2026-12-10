@@ -1075,7 +1075,6 @@ export const fr = {
   set_ppm_hint: "Erreur de l'horloge du tuner ; généralement 0 pour les RTL-SDR Blog V3 et V4.",
   set_card_scan: "Scan de la bande",
   set_idle_hint: "Quand personne n'écoute (une page ouverte ne compte pas), le récepteur scanne la bande et rafraîchit la liste des stations ; quiconque active le son ou choisit une station l'arrête aussitôt.",
-  idle_scan_locked: "Le tuner est verrouillé (Réglages > Accès) : pas de balayage en arrière-plan.",
   set_card_decoding: "Décodage",
   set_max_services_hint: "Protège le processeur : au plus ce nombre de stations sont décodées simultanément pour les auditeurs.",
   set_opus_hint: "Son envoyé aux auditeurs par Internet.",

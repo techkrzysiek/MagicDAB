@@ -1060,7 +1060,6 @@ export const de = {
   set_ppm_hint: "Taktabweichung des Tuners; normalerweise 0 beim RTL-SDR Blog V3 und V4.",
   set_card_scan: "Bandscan",
   set_idle_hint: "Wenn niemand zuhört (eine geöffnete Seite zählt nicht), scannt der Empfänger das Band und aktualisiert die Senderliste. Sobald jemand den Ton einschaltet oder einen Sender auswählt, wird der Scan sofort unterbrochen.",
-  idle_scan_locked: "Der Tuner ist gesperrt (Einstellungen > Zugang): kein Scan im Hintergrund.",
   set_card_decoding: "Dekodierung",
   set_max_services_hint: "Schont den Prozessor: So viele Sender werden gleichzeitig für die Zuhörer dekodiert.",
   set_opus_hint: "Ton, der über das Internet an die Zuhörer gesendet wird.",

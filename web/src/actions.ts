@@ -97,8 +97,10 @@ export function ownMultiplex(channel: string, s = useStore.getState()) {
 
 /** Says why this client may not tune (to `channel`): true when it may not. */
 function tuneRefused(s: ReturnType<typeof useStore.getState>, channel?: string) {
-  // (the tuner lock is for the main receiver)
-  if (tuningLocked(s) && !(channel && ownMultiplex(channel, s))) {
+  // (the tuner lock is for the main receiver; a background scan going on goes
+  // back to the admin's multiplex, a station of it ends the scan)
+  const home = !!channel && !!s.state?.scan?.silent && s.state.scan.returnTo === channel
+  if (tuningLocked(s) && !(channel && ownMultiplex(channel, s)) && !home) {
     s.notify('warning', 'tuner_locked')
     return true
   }

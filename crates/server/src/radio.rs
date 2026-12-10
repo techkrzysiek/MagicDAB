@@ -1580,9 +1580,11 @@ impl Radio {
         }
         // idle background scan
         // (a recording or the streams of a server without a tuner: nothing to scan;
-        // a locked tuner stays where the admin put it)
+        // a locked tuner scans too and goes back where the admin put it: a guest
+        // coming in during the scan gets it back with play, or a station of that
+        // multiplex: web/src/actions.ts tuneRefused)
         let no_band = matches!(self.settings.device, DeviceConfig::RawFile { .. } | DeviceConfig::None);
-        if self.settings.idle_scan.enabled && self.scan.is_none() && !no_band && !self.settings.tuner_locked {
+        if self.settings.idle_scan.enabled && self.scan.is_none() && !no_band {
             // the tuner is free while nobody listens (an open page does not use
             // it, a stream's player does) and nobody watches the signal or the
             // transmitters of its channel (those views show the tuner's input)

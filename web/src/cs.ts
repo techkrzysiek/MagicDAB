@@ -1074,7 +1074,6 @@ export const cs = {
   set_ppm_hint: "Chyba hodin tuneru; u RTL-SDR Blog V3 a V4 obvykle 0.",
   set_card_scan: "Sken pásma",
   set_idle_hint: "Když nikdo neposlouchá (otevřená stránka se nepočítá), přijímač skenuje pásmo a obnovuje seznam stanic; kdo zapne zvuk nebo vybere stanici, hned ho zastaví.",
-  idle_scan_locked: "Tuner je zamčený (Nastavení > Přístup): skenování na pozadí neběží.",
   set_card_decoding: "Dekódování",
   set_max_services_hint: "Chrání procesor: pro posluchače se najednou dekóduje nejvýše tolik stanic.",
   set_opus_hint: "Zvuk posílaný posluchačům přes internet.",

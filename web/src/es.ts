@@ -1074,7 +1074,6 @@ export const es = {
   set_ppm_hint: "Error del reloj del sintonizador; normalmente 0 en el RTL-SDR Blog V3 y V4.",
   set_card_scan: "Exploración de la banda",
   set_idle_hint: "Mientras nadie escucha (una página abierta no cuenta), el receptor explora la banda y actualiza la lista de emisoras; quien activa el sonido o elige una emisora la detiene al momento.",
-  idle_scan_locked: "El sintonizador está bloqueado (Ajustes > Acceso): no hay búsqueda en segundo plano.",
   set_card_decoding: "Decodificación",
   set_max_services_hint: "Protege el procesador: como mucho se decodifican estas emisoras a la vez para los oyentes.",
   set_opus_hint: "Sonido enviado a los oyentes por internet.",

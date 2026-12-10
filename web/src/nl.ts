@@ -1074,7 +1074,6 @@ export const nl = {
   set_ppm_hint: "Fout van de tunerklok; meestal 0 voor de RTL-SDR Blog V3 en V4.",
   set_card_scan: "Bandscan",
   set_idle_hint: "Zolang niemand luistert (een open pagina telt niet), scant de ontvanger de band en ververst hij de stationslijst; wie het geluid aanzet of een station kiest, stopt dat meteen.",
-  idle_scan_locked: "De tuner is vergrendeld (Instellingen > Toegang): geen scan op de achtergrond.",
   set_card_decoding: "Decoderen",
   set_max_services_hint: "Beschermt de processor: hoogstens zoveel stations worden tegelijk voor de luisteraars gedecodeerd.",
   set_opus_hint: "Geluid dat via internet naar de luisteraars gaat.",

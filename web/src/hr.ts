@@ -1074,7 +1074,6 @@ export const hr = {
   set_ppm_hint: "Greška sata tunera; za RTL-SDR Blog V3 i V4 obično 0.",
   set_card_scan: "Skeniranje pojasa",
   set_idle_hint: "Dok nitko ne sluša (otvorena stranica se ne računa), prijamnik skenira pojas i osvježava popis postaja; tko uključi zvuk ili odabere postaju, odmah ga zaustavlja.",
-  idle_scan_locked: "Tuner je zaključan (Postavke > Pristup): nema pretraživanja u pozadini.",
   set_card_decoding: "Dekodiranje",
   set_max_services_hint: "Štiti procesor: za slušatelje se odjednom dekodira najviše ovoliko postaja.",
   set_opus_hint: "Zvuk koji se šalje slušateljima preko interneta.",

@@ -1074,7 +1074,6 @@ export const da = {
   set_ppm_hint: "Fejl i tunerens ur; normalt 0 for RTL-SDR Blog V3 og V4.",
   set_card_scan: "Båndscanning",
   set_idle_hint: "Mens ingen lytter (en åben side tæller ikke), scanner modtageren båndet og opdaterer stationslisten; den, der tænder for lyden eller vælger en station, stopper det med det samme.",
-  idle_scan_locked: "Tuneren er låst (Indstillinger > Adgang): ingen scanning i baggrunden.",
   set_card_decoding: "Dekodning",
   set_max_services_hint: "Beskytter processoren: højst så mange stationer dekodes samtidig for lytterne.",
   set_opus_hint: "Lyd sendt til lytterne over internettet.",

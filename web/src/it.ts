@@ -1074,7 +1074,6 @@ export const it = {
   set_ppm_hint: "Errore del clock del sintonizzatore; di solito 0 per l'RTL-SDR Blog V3 e V4.",
   set_card_scan: "Scansione della banda",
   set_idle_hint: "Mentre nessuno ascolta (una pagina aperta non conta), il ricevitore scansiona la banda e aggiorna la lista delle stazioni; chi accende l'audio o sceglie una stazione la ferma subito.",
-  idle_scan_locked: "Il sintonizzatore è bloccato (Impostazioni > Accesso): nessuna scansione in background.",
   set_card_decoding: "Decodifica",
   set_max_services_hint: "Protegge il processore: per gli ascoltatori si decodificano al massimo questo numero di stazioni insieme.",
   set_opus_hint: "Audio inviato agli ascoltatori via internet.",

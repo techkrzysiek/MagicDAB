@@ -759,7 +759,7 @@ function Receiver() {
       <Gain />
       {!androidApp && <ChannelMaps />}
       <Card title={t('set_card_scan')}>
-        <Row label={t('idle_scan')} hint={s?.tunerLocked && idle.enabled ? t('idle_scan_locked') : t('set_idle_hint')}>
+        <Row label={t('idle_scan')} hint={t('set_idle_hint')}>
           <Toggle checked={!!idle.enabled} onChange={(v) => setIdle({ ...idle, enabled: v })} />
         </Row>
         <Row label={t('idle_minutes')}>

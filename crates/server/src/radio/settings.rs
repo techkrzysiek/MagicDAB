@@ -38,11 +38,6 @@ impl Radio {
         }
         if let Some(v) = s.get("tunerLocked").and_then(|v| v.as_bool()) {
             self.settings.tuner_locked = v;
-            // (a background scan going on: the tuner back where it was)
-            if v && self.scan.as_ref().is_some_and(|x| x.silent) {
-                log::info!("the tuner is locked: the background scan stops");
-                self.stop_scan();
-            }
         }
         if let Some(v) = s.get("location") {
             self.settings.location = serde_json::from_value::<Location>(v.clone()).ok();

@@ -1065,7 +1065,6 @@ export const ga = {
   set_ppm_hint: "Earráid chlog an tiúnóra; 0 de ghnáth don RTL-SDR Blog V3 agus V4.",
   set_card_scan: "Scanadh banda",
   set_idle_hint: "Fad nach bhfuil aon duine ag éisteacht (ní áirítear leathanach oscailte), scanann an glacadóir an banda agus athnuann sé liosta na stáisiún; stopann duine ar bith a chasann an fhuaim air nó a roghnaíonn stáisiún é láithreach.",
-  idle_scan_locked: "Tá an tiúnóir faoi ghlas (Socruithe > Rochtain): gan scanadh cúlra.",
   set_card_decoding: "Díchódú",
   set_max_services_hint: "Cosnaíonn sé an próiseálaí: an oiread seo stáisiún ar a mhéad a dhíchódaítear ag an am céanna do na héisteoirí.",
   set_opus_hint: "Fuaim a sheoltar chuig na héisteoirí thar an idirlíon.",

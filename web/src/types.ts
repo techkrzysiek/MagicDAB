@@ -108,6 +108,8 @@ export interface DeviceStatus {
 export interface ScanState {
   running: boolean
   silent: boolean
+  /** Where it goes back (a background scan: the multiplex tuned before). */
+  returnTo?: string | null
   index: number
   total: number
   channel: string | null
