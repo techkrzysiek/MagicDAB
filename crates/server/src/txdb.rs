@@ -27,6 +27,10 @@ pub struct Transmitter {
     pub power_kw: f32,
 }
 
+/// A code found only on another channel names a transmitter at most this far
+/// from the receiver (`TxDb::find`).
+const MOVED_KM: f64 = 300.0;
+
 #[derive(Default)]
 pub struct TxDb {
     by_key: HashMap<(u16, u8, u8), Vec<Transmitter>>,
@@ -118,17 +122,29 @@ impl TxDb {
     /// Look up a transmitter by ensemble id, ECC, TII code and frequency (kHz);
     /// of several with all that alike, the nearest to `near` (lat, lon): a
     /// network reuses its codes in another region, on the same frequency.
+    /// A code the list has only on another channel: a multiplex that moved (the
+    /// list behind), so only a transmitter within `MOVED_KM` of the receiver, as
+    /// the server map does (dab-dx-aggregator txdb.js). Far away it is a misread
+    /// code (two transmitters mixed, the distorted TII of a strong one), not
+    /// that transmitter: one 572 km off on the other channel got the place before.
     pub fn find(&self, eid: u16, ecc: Option<u8>, main: u8, sub: u8, freq_khz: u32, near: Option<(f64, f64)>) -> Option<&Transmitter> {
         let list = self.by_key.get(&(eid, main, sub))?;
-        // prefer a matching ECC, then the closest frequency, then the nearest
-        list.iter().min_by_key(|t| {
+        let dist = |t: &Transmitter| near.map(|(lat, lon)| distance_azimuth(lat, lon, t.lat, t.lon).0);
+        // (a few kHz either way: lists give MHz with three decimals)
+        let on = |t: &&Transmitter| freq_khz == 0 || t.frequency == 0 || t.frequency.abs_diff(freq_khz) <= 8;
+        let key = |t: &&Transmitter| {
             let ecc_penalty = match ecc {
                 Some(e) if t.ecc != 0 && t.ecc != e => 1_000_000i64,
                 _ => 0,
             };
-            let metres = near.map(|(lat, lon)| (distance_azimuth(lat, lon, t.lat, t.lon).0 * 1000.0) as i64).unwrap_or(0);
-            (ecc_penalty + (t.frequency as i64 - freq_khz as i64).abs(), metres)
-        })
+            (ecc_penalty, dist(t).map_or(0, |d| (d * 1000.0) as i64))
+        };
+        // prefer a matching ECC, then the nearest
+        if let Some(t) = list.iter().filter(on).min_by_key(key) {
+            return Some(t);
+        }
+        near?;
+        list.iter().filter(|t| dist(t).is_some_and(|d| d <= MOVED_KM)).min_by_key(key)
     }
 
     /// The transmitters within `km` of `lat`, `lon`.
@@ -220,5 +236,25 @@ mod tests {
         assert_eq!(find(Some((49.25, 19.6))).as_deref(), Some("Far away"));
         // (no position of the receiver: one of them)
         assert!(find(None).is_some());
+    }
+
+    /// A code the list has only on another channel gets no transmitter (a
+    /// misread code got a place 500 km away on another channel before).
+    #[test]
+    fn a_code_only_on_another_channel_is_no_transmitter() {
+        let mut db = TxDb::default();
+        db.parse(
+            "id;country;channel;label;eid;tii;location;lat;lon;alt;height;pol;freq;power\n\
+             1;PL;8A;MUX;3A02;1808;Other channel;49.2;19.6;0;0;V;195.936;5\n\
+             2;PL;8B;MUX;3A02;0908;Here;50.0;19.0;0;0;V;197.648;5\n",
+        );
+        // (no position of the receiver: nothing on another channel)
+        assert!(db.find(0x3A02, Some(0xE2), 18, 8, 197648, None).is_none());
+        assert_eq!(db.find(0x3A02, Some(0xE2), 9, 8, 197648, None).map(|t| t.location.as_str()), Some("Here"));
+        // far away on another channel: a misread code; nearby: a multiplex that moved
+        assert!(db.find(0x3A02, Some(0xE2), 18, 8, 197648, Some((54.5, 18.6))).is_none());
+        assert!(db.find(0x3A02, Some(0xE2), 18, 8, 197648, Some((50.0, 19.0))).is_some());
+        // (the frequency not known, e.g. an ETI stream: as before)
+        assert!(db.find(0x3A02, Some(0xE2), 18, 8, 0, None).is_some());
     }
 }
