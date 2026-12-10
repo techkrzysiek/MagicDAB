@@ -131,6 +131,11 @@ impl TxDb {
         })
     }
 
+    /// The transmitters within `km` of `lat`, `lon`.
+    pub fn within(&self, lat: f64, lon: f64, km: f64) -> Vec<&Transmitter> {
+        self.by_key.values().flatten().filter(|t| distance_azimuth(lat, lon, t.lat, t.lon).0 <= km).collect()
+    }
+
     /// All transmitters of an ensemble (for showing undetected ones on the map).
     pub fn ensemble(&self, eid: u16) -> Vec<&Transmitter> {
         self.by_key.iter().filter(|((e, _, _), _)| *e == eid).flat_map(|(_, v)| v.iter()).collect()

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android Auto: MagicDAB is a media app (RadioService, CarBrowser) -->
+<automotiveApp>
+    <uses name="media" />
+</automotiveApp>

@@ -18,6 +18,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaSession
+import android.media.browse.MediaBrowser
 import android.media.session.PlaybackState
 import android.os.Build
 import android.os.Bundle
@@ -25,6 +26,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.service.media.MediaBrowserService
 import android.util.Base64
 import android.util.Log
 import org.json.JSONObject
@@ -36,12 +38,18 @@ import kotlin.concurrent.thread
  * the media playback kind, its notification with the station and controls).
  * Without listening and out of sight it stops after a while (battery), unless
  * the tunnel serves others: then it runs on, the app closed too. The phone's
- * GPS for the server's position (PhoneLocation) is in here as well.
+ * GPS for the server's position (PhoneLocation) is in here as well. It is
+ * the media browser service too (Android Auto: CarBrowser): the car lists the
+ * stations, and plays through the server's own sound output without the page.
  */
-class RadioService : Service() {
+class RadioService : MediaBrowserService() {
     companion object {
         const val ACTION_TOGGLE = "pl.techkrzysiek.magicdab.TOGGLE"
         const val ACTION_QUIT = "pl.techkrzysiek.magicdab.QUIT"
+        const val ACTION_SCAN = "pl.techkrzysiek.magicdab.SCAN"
+
+        /** androidx.media.utils.MediaConstants.METADATA_KEY_IS_ADVERTISEMENT (1: present). */
+        private const val METADATA_KEY_IS_ADVERTISEMENT = "android.media.metadata.ADVERTISEMENT"
         private const val CHANNEL = "playback"
         private const val NOTIFICATION = 1
         private const val IDLE_STOP_MS = 3 * 60_000L
@@ -85,17 +93,26 @@ class RadioService : Service() {
         if (::usb.isInitialized) usb.again()
     }
     private lateinit var audio: AudioManager
+    /** Something plays: the page ([pagePlaying]) or the car through the server ([carPlaying]). */
     private var playing = false
+    private var pagePlaying = false
     private var title = ""
     private var text = ""
     private var album = ""
     private var art: Bitmap? = null
+    /** The station of the metadata Android Auto last announced (a new station: its "now
+     *  playing" pops up; the same station with a new text, slide or SNR: quietly). */
+    private var announced: String? = null
+    /** The metadata last handed to the session (the same again is not sent). */
+    private var lastMeta: List<Any?>? = null
     private var wake: PowerManager.WakeLock? = null
     private var wakeSince = 0L
     private var focus: AudioFocusRequest? = null
 
     /** Stopped for a call or another app's short sound: playing again after it. */
     private var resumeAfterFocus = false
+    /** ... and it was the car that played (the server plays again, not the page). */
+    private var resumeCar = false
     private var noisyRegistered = false
 
     /** The tunnel is on (/desktop/app): the receiver serves others, the app closed too. */
@@ -121,7 +138,178 @@ class RadioService : Service() {
     var status: String? = null
         private set
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    /** Android Auto and the system's media browsers bind; nothing else does. */
+    override fun onBind(intent: Intent?): IBinder? =
+        if (intent?.action == SERVICE_INTERFACE) super.onBind(intent) else null
+
+    private lateinit var car: CarBrowser
+
+    /** Playing without the page (the car's controls): the server's own output, polled for what plays. */
+    @Volatile
+    private var carPlaying = false
+    private var carSid: Long? = null
+    /** The station the car asked for (its name until the server hears it). */
+    private var carWanted: Long? = null
+
+    /** When the car asked for a station (elapsedRealtime): the sound before it was another station's. */
+    @Volatile
+    private var carAskedAt = 0L
+    private var carArtKey = ""
+
+    /** A band scan by hand runs (/desktop/now "scan"): the car shows its progress, its button stops it. */
+    @Volatile
+    private var carScanning = false
+
+    override fun onGetRoot(clientPackageName: String, clientUid: Int, rootHints: Bundle?): MediaBrowserService.BrowserRoot? {
+        if (!car.allowed(clientPackageName, clientUid)) {
+            Log.w(MagicDab.TAG, "media browser refused: $clientPackageName")
+            return null
+        }
+        Log.i(MagicDab.TAG, "media browser: $clientPackageName")
+        return car.root()
+    }
+
+    override fun onLoadChildren(parentId: String, result: MediaBrowserService.Result<MutableList<MediaBrowser.MediaItem>>) {
+        result.detach()
+        thread(name = "magicdab-car") {
+            // (the server may still be starting: a few tries)
+            var list = car.children(parentId)
+            var tries = 0
+            while (list.isEmpty() && parentId != CarBrowser.ROOT && tries++ < 10 && alive) {
+                Thread.sleep(1000)
+                list = car.children(parentId)
+            }
+            result.sendResult(list.toMutableList())
+        }
+    }
+
+    /** Plays a station (or the one tuned: [channel] and [sid] null) through the server, the page or not. */
+    private fun carPlay(channel: String?, sid: Long?) {
+        // (from the car's controls: the foreground service may start now)
+        foreground()
+        if (!requestFocus()) return
+        // (one sound: the page's own playing ends, the server plays the car's station)
+        if (pagePlaying) MagicDab.pageAction("stop")
+        carPlaying = true
+        carWanted = sid
+        carAskedAt = android.os.SystemClock.elapsedRealtime()
+        playingChanged()
+        thread(name = "magicdab-car-play") {
+            val body = org.json.JSONObject().put("play", true)
+            if (channel != null) body.put("channel", channel)
+            if (sid != null) body.put("sid", sid)
+            var answer: String? = null
+            var tries = 0
+            // (the server may still be starting)
+            while (answer == null && tries++ < 20 && alive) {
+                answer = MagicDab.local(this, "/desktop/play", body.toString())
+                if (answer == null) Thread.sleep(500)
+            }
+            if (answer == null) main.post { setMedia(getString(R.string.app_name), getString(R.string.car_no_receiver), "", null) }
+            main.post { pollNow() }
+        }
+    }
+
+    /** Starts the band scan (the car's button or its entry in the lists) or stops it (POST /desktop/scan). */
+    private fun carScan(start: Boolean) {
+        foreground()
+        carScanning = start
+        updateSession()
+        thread(name = "magicdab-car-scan") {
+            MagicDab.local(this, "/desktop/scan", if (start) "{\"start\":true}" else "{\"start\":false}")
+            main.post { pollNow() }
+        }
+    }
+
+    private fun carStop() {
+        if (!carPlaying) return
+        carPlaying = false
+        thread(name = "magicdab-car-stop") { MagicDab.local(this, "/desktop/play", "{\"play\":false}") }
+        playingChanged()
+    }
+
+    /** What plays (GET /desktop/now) for the car's screen, every 2 s while the car plays or a scan runs. */
+    private fun pollNow() {
+        main.removeCallbacks(nowPoll)
+        if (carPlaying || carScanning) main.post(nowPoll)
+    }
+
+    private val nowPoll: Runnable = object : Runnable {
+        override fun run() {
+            if (!(carPlaying || carScanning) || !alive) return
+            thread(name = "magicdab-car-now") {
+                val now = MagicDab.local(this@RadioService, "/desktop/now")?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
+                if (now != null) {
+                    val sid = if (now.isNull("sid")) null else now.optLong("sid")
+                    // (null while the station is not heard yet: the name from the car's list;
+                    // optString would give "null")
+                    val station = (if (now.isNull("station")) null else now.optString("station").trim().ifEmpty { null })
+                        ?: car.label(carWanted ?: sid) ?: getString(R.string.app_name)
+                    val searching = now.optBoolean("searching")
+                    // what the car's player says under the station: the search, the tuning, a
+                    // weak signal, else the station's text; and the multiplex with its SNR
+                    val channel = now.optString("channel").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+                    // (sound from before the car asked for this station was another one's,
+                    // or this one's long ago: the new one has not started yet, not a weak signal)
+                    val asked = android.os.SystemClock.elapsedRealtime() - carAskedAt
+                    val audioAge = (if (now.isNull("audioAgeMs")) null else now.optLong("audioAgeMs"))?.takeIf { it < asked }
+                    val tunedFor = now.optLong("tunedForMs")
+                    val text = when {
+                        // (no tuner plugged in, or it fails)
+                        !now.optBoolean("device", true) -> getString(R.string.car_no_tuner)
+                        // (the follower tries another multiplex: which one, as it goes)
+                        searching && channel.isNotEmpty() -> getString(R.string.car_searching_on, channel)
+                        searching -> getString(R.string.car_searching)
+                        audioAge == null && tunedFor < 10_000 -> getString(R.string.car_tuning, channel)
+                        audioAge == null && asked < 10_000 -> getString(R.string.car_starting)
+                        !now.optBoolean("synced") -> getString(R.string.car_no_sync, channel)
+                        audioAge == null || audioAge > 1500 -> getString(R.string.car_weak)
+                        now.isNull("dls") -> ""
+                        else -> now.optString("dls")
+                    }
+                    val mux = listOf(now.optString("ensemble"), channel).filter { it.isNotBlank() && it != "null" }.joinToString(" ")
+                    val album = if (now.optBoolean("synced") && mux.isNotEmpty()) getString(R.string.car_signal, mux, now.optDouble("snr", 0.0).toInt()) else mux
+                    // the slide when there is one, else the logo; fetched again when it changes
+                    // a band scan by hand: its progress instead of the station
+                    val scan = now.optJSONObject("scan")
+                    val artKey = "$sid/${now.optBoolean("slide")}/${now.optLong("slideAt")}"
+                    val art = if (artKey != carArtKey && sid != null) {
+                        (if (now.optBoolean("slide")) car.picture("/desktop/slide/$sid") else null) ?: car.picture("/desktop/logo/$sid")
+                    } else {
+                        null
+                    }
+                    main.post {
+                        carSid = sid
+                        if (artKey != carArtKey) {
+                            carArtKey = artKey
+                            this@RadioService.art = art
+                        }
+                        // (the scan over: the car's lists have what it found)
+                        if (carScanning && scan == null) CarBrowser.LISTS.forEach { notifyChildrenChanged(it) }
+                        carScanning = scan != null
+                        if (scan != null) {
+                            this@RadioService.title = getString(R.string.car_scanning)
+                            this@RadioService.text = getString(
+                                R.string.car_scan_progress,
+                                scan.optString("channel"),
+                                scan.optInt("index"),
+                                scan.optInt("total"),
+                                scan.optInt("found"),
+                            )
+                            this@RadioService.album = ""
+                        } else {
+                            this@RadioService.title = station
+                            this@RadioService.text = text
+                            this@RadioService.album = album
+                        }
+                        updateSession()
+                        refresh()
+                    }
+                }
+                main.postDelayed(this, 2000)
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -131,20 +319,35 @@ class RadioService : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, getString(R.string.channel_playback), NotificationManager.IMPORTANCE_LOW),
         )
+        car = CarBrowser(this)
         session = MediaSession(this, "MagicDAB").apply {
             setCallback(object : MediaSession.Callback() {
-                override fun onPlay() = MagicDab.pageAction("play")
-                override fun onPause() = MagicDab.pageAction("stop")
-                override fun onStop() = MagicDab.pageAction("stop")
-                override fun onSkipToNext() = MagicDab.pageAction("next")
-                override fun onSkipToPrevious() = MagicDab.pageAction("previous")
+                // the page plays when it is there; without it (the car) the server does
+                override fun onPlay() = if (MagicDab.page?.get() != null) MagicDab.pageAction("play") else carPlay(null, null)
+                override fun onPause() = stopAll()
+                override fun onStop() = stopAll()
+                override fun onSkipToNext() = skip(1)
+                override fun onSkipToPrevious() = skip(-1)
+                override fun onPlayFromMediaId(mediaId: String, extras: Bundle?) {
+                    if (mediaId == CarBrowser.SCAN) carScan(true) else CarBrowser.parse(mediaId)?.let { (ch, sid) -> carPlay(ch, sid) }
+                }
+                override fun onPlayFromSearch(query: String?, extras: Bundle?) {
+                    thread(name = "magicdab-car-search") {
+                        val s = car.search(query.orEmpty())
+                        main.post { if (s != null) carPlay(s.channel, s.sid) else carPlay(null, null) }
+                    }
+                }
                 override fun onCustomAction(action: String, extras: Bundle?) {
-                    if (action == ACTION_QUIT) quit()
+                    when (action) {
+                        ACTION_QUIT -> quit()
+                        ACTION_SCAN -> carScan(!carScanning)
+                    }
                 }
             })
             setSessionActivity(openApp())
             isActive = true
         }
+        sessionToken = session.sessionToken
         updateSession()
         foreground()
         usb = UsbBridge(this).also { it.start() }
@@ -159,7 +362,7 @@ class RadioService : Service() {
         // (every startForegroundService wants its startForeground)
         foreground()
         when (intent?.action) {
-            ACTION_TOGGLE -> MagicDab.pageAction(if (playing) "stop" else "play")
+            ACTION_TOGGLE -> if (playing) stopAll() else if (MagicDab.page?.get() != null) MagicDab.pageAction("play") else carPlay(null, null)
             ACTION_QUIT -> quit()
         }
         return START_NOT_STICKY
@@ -178,6 +381,7 @@ class RadioService : Service() {
         started = false
         alive = false
         asking?.interrupt()
+        carPlaying = false
         main.removeCallbacksAndMessages(null)
         location.close()
         server.stop()
@@ -191,6 +395,24 @@ class RadioService : Service() {
         super.onDestroy()
     }
 
+    /** Stop from the notification, the car or a headset: the page's sound and the server's own. */
+    private fun stopAll() {
+        MagicDab.pageAction("stop")
+        carStop()
+    }
+
+    /** Next / previous: the page's stations when it is there, else the car's A to Z list. */
+    private fun skip(step: Int) {
+        if (MagicDab.page?.get() != null && !carPlaying) {
+            MagicDab.pageAction(if (step > 0) "next" else "previous")
+            return
+        }
+        thread(name = "magicdab-car-skip") {
+            val s = car.next(carSid, step)
+            if (s != null) main.post { carPlay(s.channel, s.sid) }
+        }
+    }
+
     /** Everything ends: the server, this service and (unless [keepApp]) the activity. */
     fun quit(keepApp: Boolean = false) {
         if (!keepApp) MagicDab.page?.get()?.finishAndRemoveTask()
@@ -200,7 +422,18 @@ class RadioService : Service() {
 
     /** From the page: it plays or stopped. */
     fun setPlaying(on: Boolean) {
-        if (on == playing) return
+        pagePlaying = on
+        // (the page started while the car played, on the phone: its station plays, not both)
+        if (on && carPlaying) carStop() else playingChanged()
+    }
+
+    private fun playingChanged() {
+        val on = pagePlaying || carPlaying
+        if (on == playing) {
+            updateSession()
+            refresh()
+            return
+        }
         playing = on
         if (on) {
             resumeAfterFocus = false
@@ -221,6 +454,8 @@ class RadioService : Service() {
 
     /** From the page: the station, its text, the multiplex and the logo (a data: address). */
     fun setMedia(title: String, text: String, album: String, art: String?) {
+        // (while the car plays, what the server says plays is shown: nowPoll)
+        if (carPlaying) return
         this.title = title.ifBlank { getString(R.string.app_name) }
         this.text = text
         this.album = album
@@ -376,20 +611,44 @@ class RadioService : Service() {
             PlaybackState.Builder()
                 .setActions(actions)
                 .setState(if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1f)
+                // (the band scan: started from the car, stopped the same way)
+                .addCustomAction(
+                    PlaybackState.CustomAction.Builder(ACTION_SCAN, getString(if (carScanning) R.string.car_scan_stop else R.string.car_scan), R.drawable.ic_scan)
+                        .build(),
+                )
                 .addCustomAction(PlaybackState.CustomAction.Builder(ACTION_QUIT, getString(R.string.quit), R.drawable.ic_quit).build())
                 .build(),
         )
-        // (live radio: no duration, no progress bar)
+        // (live radio: no duration, no progress bar; Android Auto writes the artist
+        // and the album with a comma between, so an empty text made ", 11B": the
+        // album goes in the artist's place then, alone)
+        val subtitle = text.ifEmpty { album }
+        // (a band scan has its own "station": the car announces it once)
+        val station = if (carScanning) "scan" else carSid?.let { "dab:$it" } ?: title
+        val key = listOf(station, title, subtitle, album, art)
+        if (key == lastMeta) return
+        lastMeta = key
         val meta = MediaMetadata.Builder()
+            .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, station)
             .putString(MediaMetadata.METADATA_KEY_TITLE, title)
-            .putString(MediaMetadata.METADATA_KEY_ARTIST, text)
-            .putString(MediaMetadata.METADATA_KEY_ALBUM, album)
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, subtitle)
+            .putString(MediaMetadata.METADATA_KEY_ALBUM, if (text.isEmpty()) null else album.ifEmpty { null })
             .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, title)
-            .putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, text.ifEmpty { album })
+            .putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, subtitle)
         // the slide or logo: the background of the lock screen's player
         art?.let {
             meta.putBitmap(MediaMetadata.METADATA_KEY_ART, it)
             meta.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it)
+        }
+        // Android Auto pops up "now playing" at every change of the metadata: the DLS
+        // (every few seconds on some stations), a slide, the SNR. Only a new station is
+        // announced; the rest goes with the advertisement attribute, which Android Auto
+        // documents as the way to update without the notification
+        // (androidx MediaConstants.METADATA_KEY_IS_ADVERTISEMENT).
+        if (station == announced) {
+            meta.putLong(METADATA_KEY_IS_ADVERTISEMENT, 1)
+        } else {
+            announced = station
         }
         session.setMetadata(meta.build())
     }
@@ -413,20 +672,22 @@ class RadioService : Service() {
 
     private fun onFocus(change: Int) {
         when (change) {
+            // (another player took over, in the car too: the server's sound ends as well)
             AudioManager.AUDIOFOCUS_LOSS -> {
                 resumeAfterFocus = false
-                MagicDab.pageAction("stop")
+                stopAll()
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 if (playing) {
                     resumeAfterFocus = true
-                    MagicDab.pageAction("stop")
+                    resumeCar = carPlaying
+                    stopAll()
                 }
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
                 if (resumeAfterFocus) {
                     resumeAfterFocus = false
-                    MagicDab.pageAction("play")
+                    if (resumeCar) carPlay(null, null) else MagicDab.pageAction("play")
                 }
             }
             // (ducking for a short sound is done by Android itself)
@@ -472,7 +733,7 @@ class RadioService : Service() {
     /** Headphones pulled out: silence, not the loudspeaker. */
     private val noisy = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (playing) MagicDab.pageAction("stop")
+            if (playing) stopAll()
         }
     }
 

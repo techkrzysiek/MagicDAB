@@ -627,6 +627,24 @@ export interface TiiCode {
   azimuth: number | null
 }
 
+/** Following the station to another multiplex on the road (muxfollow.rs). */
+export interface FollowSwitch {
+  from: string
+  to: string
+  sid: number
+  why: string
+  basis: string
+  gapS: number | null
+  planned: boolean
+}
+
+export interface FollowState {
+  on: boolean
+  searching: boolean
+  chosen: { channel: string; sid: number } | null
+  switches: FollowSwitch[]
+}
+
 export interface TiiState {
   codes: TiiCode[]
   known: { code: string; location: string; lat: number; lon: number; power: number; frequency: number }[]

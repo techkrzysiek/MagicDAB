@@ -96,5 +96,20 @@ object MagicDab {
         null
     }
 
+    /** As [local], the answer's bytes (a picture). */
+    fun localBytes(context: Context, path: String): ByteArray? = try {
+        val c = URL("http://127.0.0.1:${port(context)}$path").openConnection() as HttpURLConnection
+        c.connectTimeout = 1000
+        c.readTimeout = 3000
+        c.setRequestProperty("x-magicdab-instance", token)
+        try {
+            if (c.responseCode / 100 == 2) c.inputStream.use { it.readBytes() } else null
+        } finally {
+            c.disconnect()
+        }
+    } catch (e: Exception) {
+        null
+    }
+
     fun prefs(context: Context) = context.getSharedPreferences("magicdab", Context.MODE_PRIVATE)
 }

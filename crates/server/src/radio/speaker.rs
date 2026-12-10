@@ -11,7 +11,10 @@ const REPORT_EVERY: Duration = Duration::from_millis(200);
 impl Radio {
     /// After a change of the clients' stations or sound: what the output plays.
     pub(super) fn update_speaker(&mut self) {
-        let want = self.hub.speaker_service();
+        // (the Android app plays without a page: Android Auto; the car's station
+        // before a page's, should the page still play)
+        let car = if self.app_play { self.main_service.map(|k| (0, k)) } else { None };
+        let want = car.or_else(|| self.hub.speaker_service());
         if want == self.speaker_on {
             return;
         }

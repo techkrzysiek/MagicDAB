@@ -62,9 +62,28 @@
             </intent-filter>
         </receiver>
 
+        <!-- also the media browser service: Android Auto lists the stations and
+             plays them (CarBrowser); onGetRoot lets in only the car, the
+             assistant, the system's media controls and the app -->
         <service
             android:name=".RadioService"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback|location">
+            <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
+
+        <!-- station logos for the car's lists (LogoProvider): read access granted per address -->
+        <provider
+            android:name=".LogoProvider"
+            android:authorities="pl.techkrzysiek.magicdab.logos"
             android:exported="false"
-            android:foregroundServiceType="mediaPlayback|location" />
+            android:grantUriPermissions="true" />
+
+        <!-- Android Auto: a media app -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
     </application>
 </manifest>

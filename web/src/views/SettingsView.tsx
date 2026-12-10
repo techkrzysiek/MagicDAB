@@ -29,7 +29,7 @@ const PUBLIC_TABS: Tab[] = ['api', 'fm']
 /** Where each field of the draft is (a mark on the tab with changes). */
 const TAB_OF: Record<string, Tab> = {
   stationName: 'station', description: 'station', location: 'station', gps: 'station', deadZone: 'station', backgroundImage: 'station', serverMap: 'station', sourceUrl: 'station', openBrowser: 'station',
-  device: 'receiver', ppm: 'receiver', lockChannel: 'receiver', lockService: 'receiver', channelMaps: 'receiver', etiDelayMs: 'receiver', listenerMultiplex: 'receiver', listenerMultiplexLimit: 'receiver', idleScan: 'receiver', maxServices: 'receiver', streams: 'receiver', backgroundPad: 'receiver', sensitiveDemod: 'receiver', usbReset: 'receiver', monitorAll: 'receiver', apiPublicRead: 'api', spi: 'receiver', opusBitrate: 'receiver',
+  device: 'receiver', ppm: 'receiver', lockChannel: 'receiver', lockService: 'receiver', followMap: 'receiver', channelMaps: 'receiver', etiDelayMs: 'receiver', listenerMultiplex: 'receiver', listenerMultiplexLimit: 'receiver', idleScan: 'receiver', maxServices: 'receiver', streams: 'receiver', backgroundPad: 'receiver', sensitiveDemod: 'receiver', usbReset: 'receiver', monitorAll: 'receiver', apiPublicRead: 'api', spi: 'receiver', opusBitrate: 'receiver',
   fmEnabled: 'fm', fmPort: 'fm', fmAudio: 'fm', fmAntennas: 'fm', linkingEnabled: 'fm', linkingMatchLevel: 'fm',
   tiiMode: 'tii', tiiLog: 'tii',
   internet: 'internet', radioVis: 'internet', discordWebhooks: 'internet', chatEnabled: 'internet', noIndex: 'internet', updateUrl: 'internet', updateAuto: 'internet',
@@ -516,6 +516,8 @@ function Receiver() {
   const [dev, setDev] = useField<any>('device', s?.device ?? { type: 'none' })
   const [ppm, setPpm] = useField('ppm', s?.ppm ?? 0)
   const [cable, setCable] = useField('cableChannels', s?.cableChannels ?? false)
+  const [follow, setFollow] = useField('muxFollow', s?.muxFollow ?? false)
+  const [followMap, setFollowMap] = useField('followMap', s?.followMap ?? false)
   const [idle, setIdle] = useField('idleScan', s?.idleScan ?? { enabled: false, idleMinutes: 5, intervalMinutes: 0 })
   const [maxServices, setMaxServices] = useField('maxServices', s?.maxServices ?? 8)
   const [etiDelay, setEtiDelay] = useField('etiDelayMs', s?.etiDelayMs ?? 1000)
@@ -754,6 +756,12 @@ function Receiver() {
         </Row>
         <Row label={t('set_cable_channels')} hint={t('set_cable_channels_hint')}>
           <Toggle checked={!!cable} onChange={setCable} />
+        </Row>
+        <Row label={t('set_mux_follow')} hint={t('set_mux_follow_hint')}>
+          <Toggle checked={!!follow} onChange={setFollow} />
+        </Row>
+        <Row label={t('set_follow_map')} hint={t('set_follow_map_hint')}>
+          <Toggle checked={!!follow && !!followMap} disabled={!follow} onChange={setFollowMap} />
         </Row>
       </Card>
       <Gain />

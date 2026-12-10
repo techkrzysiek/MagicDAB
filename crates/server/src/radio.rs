@@ -41,6 +41,7 @@ mod api;
 mod clips;
 mod device;
 mod dxrec;
+mod follow;
 mod gate;
 mod gps;
 mod incoming;
@@ -320,6 +321,8 @@ pub struct Radio {
     tunnel: crate::tunnel::Tunnel,
     /// Listing on the public server map (its requests on a thread of their own).
     server_map: crate::servermap::ServerMap,
+    /// Where the station followed is, by the server map (followhints.rs).
+    follow_hints: crate::followhints::Hints,
     /// DLS "clear display" commands waiting to see whether a new text follows.
     pending_clears: HashMap<ServiceKey, Instant>,
     listen_port: u16,
@@ -409,6 +412,25 @@ pub struct Radio {
     update_available: Option<crate::update::Available>,
     update_error: Option<String>,
     update_busy: bool,
+    /// Following the station heard to another multiplex (muxfollow.rs,
+    /// radio/follow.rs): the follower, when it was last asked, the station
+    /// as last seen and as the follower tuned it (a change by anyone else is
+    /// a choice of the listener), the SIds of the station followed (FIG 0/6
+    /// hard links), whether the pages were told it searches.
+    mux_follow: crate::muxfollow::Follower,
+    /// The Android app plays the main station without its page (Android
+    /// Auto): the program's own sound output (radio/api.rs AppPlay).
+    app_play: bool,
+    follow_stepped: Instant,
+    places_saved: Instant,
+    follow_seen: Option<(String, u32)>,
+    follow_expect: Option<(String, u32)>,
+    follow_ids: std::collections::BTreeSet<u32>,
+    /// FIG 0/24 of the multiplexes heard: other ensembles of the SIds followed;
+    /// FIG 0/21: the channels of ensembles (radio/follow.rs).
+    follow_oe: std::collections::BTreeMap<u32, std::collections::BTreeSet<u16>>,
+    follow_fi: std::collections::BTreeMap<u16, std::collections::BTreeSet<String>>,
+    follow_searching_sent: bool,
     /// DAB/FM service following of the main service.
     follower: Follower,
     linker: Option<Linker>,
@@ -616,6 +638,7 @@ impl Radio {
         let server_map = crate::servermap::ServerMap::start(settings.server_map.entry.clone(), crate::servermap::Identity::load(&data_dir));
         let clip_times = crate::clips::ClipTimes::load(&data_dir);
         let txdb = TxDb::load(&data_dir);
+        let follow_hints = crate::followhints::Hints::start(&data_dir);
         let gain_seek = GainSeeker::load(&data_dir.join("gains.json"));
         let dx_hidden = crate::dxhidden::DxHidden::load(&data_dir);
         let dx_results = scan::load_dx_results(&data_dir);
@@ -636,6 +659,7 @@ impl Radio {
         let audio = AudioHub::new(settings.opus_bitrate);
         let main_service = service_lock.or(settings.last_service).map(|sid| ServiceKey { sid, scids: 0 });
         let follower = Follower::new(&data_dir, settings.linking.enabled, settings.linking.mode);
+        let places = follow::load_places(&data_dir);
         Radio {
             hub,
             data_dir,
@@ -694,6 +718,7 @@ impl Radio {
             data_progress: HashMap::new(),
             tunnel: crate::tunnel::Tunnel::new(&data_dir_for_tunnel),
             server_map,
+            follow_hints,
             pending_clears: HashMap::new(),
             listen_port,
             last_tunnel_status: String::new(),
@@ -725,6 +750,16 @@ impl Radio {
             update_available: None,
             update_error: None,
             update_busy: false,
+            mux_follow: crate::muxfollow::Follower::with_places(places),
+            app_play: false,
+            follow_stepped: Instant::now(),
+            places_saved: Instant::now(),
+            follow_seen: None,
+            follow_expect: None,
+            follow_ids: std::collections::BTreeSet::new(),
+            follow_oe: std::collections::BTreeMap::new(),
+            follow_fi: std::collections::BTreeMap::new(),
+            follow_searching_sent: false,
             follower,
             linker: None,
             link_ab: false,
@@ -1046,8 +1081,12 @@ impl Radio {
         }
         let here = |k: &ServiceKey| *k == FM_KEY || ens.services.contains_key(&k.sid);
         let mut changed = false;
-        // (the station a receiver is locked to stays, even while it is off the air)
-        if let Some(m) = self.main_service.filter(|m| !here(m) && self.service_lock.is_none()) {
+        // (the station a receiver is locked to stays, even while it is off the air;
+        // so does the one followed on the road: a multiplex of another region on the
+        // same channel is no reason to play its first station, the follower goes on
+        // looking - in a test drive OBCY took over TEST JEDEN this way)
+        let followed = |m: &ServiceKey| self.mux_follow.chosen().is_some_and(|(_, sid)| *sid == m.sid);
+        if let Some(m) = self.main_service.filter(|m| !here(m) && self.service_lock.is_none() && !followed(m)) {
             let first = ens.services.values().find(|s| s.is_audio()).map(|s| ServiceKey { sid: s.sid, scids: 0 });
             log::info!(
                 "main service {:X} is not on this multiplex: {}",
@@ -1419,6 +1458,7 @@ impl Radio {
             self.hub.broadcast_all(text(&v));
         }
         self.step_linking();
+        self.step_follow();
         // (not while scanning: a scan only passes by)
         let seen = if self.scan.is_some() { None } else { Some(&*self.ensemble) };
         if self.ann_log.observe(self.channel.as_deref(), seen, now()) {
@@ -1499,7 +1539,8 @@ impl Radio {
                     self.service_list.heard(&ch, eid, self.signal.snr, &[]);
                 }
             }
-            let s = crate::servermap::Snapshot::build(&self.settings, &self.public.read(), &self.service_list, self.scan.is_some());
+            let s =
+                crate::servermap::Snapshot::build(&self.settings, &self.public.read(), &self.service_list, &self.txdb, self.scan.is_some());
             // SPI (names, logos) and the programme guide of the stations heard, looked
             // at every 30 min (the first time 5 min after the start): only a change goes
             let due = self.spi_mapped_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(1800));
@@ -1768,6 +1809,7 @@ impl Radio {
         self.dyn_labels.save(&self.data_dir.join("dynlabels.json"), true);
         self.store.save(&self.settings);
         self.service_list.save(&self.data_dir);
+        self.save_places();
     }
 }
 

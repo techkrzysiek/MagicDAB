@@ -149,6 +149,13 @@ pub struct Settings {
     /// The cable channels (16A to 17D, consts::CABLE) too: tuned, scanned and
     /// listed in the interface; never on the server map (not over the air).
     pub cable_channels: bool,
+    /// The station heard is followed to another multiplex when its own goes
+    /// (muxfollow.rs, radio/follow.rs): for a receiver on the road. On in the
+    /// Android app, off elsewhere (a DX listener on a weak multiplex keeps it).
+    pub mux_follow: bool,
+    /// The follower asks the server map where the station is near here
+    /// (followhints.rs: the place rounded to about 10 km goes out); off by default.
+    pub follow_map: bool,
     /// Maximum number of simultaneously decoded services (CPU protection).
     pub max_services: usize,
     /// Jitter buffer of ETI / EDI streams (ms; 0: none), as ODR-DabMod's
@@ -402,6 +409,8 @@ impl Default for Settings {
             tii_log: false,
             scan_channels: magicdab_dab::consts::BAND_III.iter().map(|(n, _)| n.to_string()).collect(),
             cable_channels: false,
+            mux_follow: false,
+            follow_map: false,
             max_services: 8,
             eti_delay_ms: 1000,
             spi: true,
@@ -456,7 +465,7 @@ impl Settings {
     /// recordings take the phone's storage (DxRecordConfig::default; all can
     /// be switched on in the settings), there is no FM tuner.
     fn android(s: Settings) -> Settings {
-        let mut s = Settings { idle_scan: IdleScan { enabled: false, ..s.idle_scan }, background_pad: false, ..s };
+        let mut s = Settings { idle_scan: IdleScan { enabled: false, ..s.idle_scan }, background_pad: false, mux_follow: true, ..s };
         s.phone_only(true);
         s
     }
@@ -473,7 +482,10 @@ impl Settings {
             return false;
         }
         let before = serde_json::to_value(&*self).ok();
-        if !matches!(self.device, DeviceConfig::RtlSdr { .. }) {
+        // (a test build of the app may use an rtl_tcp server: the emulator,
+        // Android Auto's test head unit; ServerProcess.kt, files/rtltcp)
+        let test_rtltcp = std::env::var_os("MAGICDAB_TEST_RTLTCP").is_some() && matches!(self.device, DeviceConfig::RtlTcp { .. });
+        if !matches!(self.device, DeviceConfig::RtlSdr { .. }) && !test_rtltcp {
             self.device = DeviceConfig::default();
         }
         // (the tunnel and the server map stay: a receiver on the road, its
@@ -508,6 +520,7 @@ impl Settings {
         let before = serde_json::to_value(&*self).ok();
         self.tunnel.enabled = false;
         self.server_map.enabled = false;
+        self.follow_map = false;
         self.chat_enabled = false;
         self.update_auto = false;
         self.setup_pending = false;

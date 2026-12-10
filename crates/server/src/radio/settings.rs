@@ -15,12 +15,14 @@ impl Radio {
     }
 
     pub(super) fn apply_settings(&mut self, client: u64, s: &Value) {
-        // the Android app has none of these (Settings::phone_only)
+        // the Android app has none of these (Settings::phone_only; the tunnel and
+        // the server map it has since 30.11: they were still dropped here, the
+        // switch in Settings did nothing)
         let phone;
         let s = if cfg!(target_os = "android") {
             let mut v = s.clone();
             if let Some(o) = v.as_object_mut() {
-                for k in ["tunnel", "serverMap", "chatEnabled", "channelMaps", "listenerMultiplex", "fm", "linking", "updateAuto"] {
+                for k in ["chatEnabled", "channelMaps", "listenerMultiplex", "fm", "linking", "updateAuto"] {
                     o.remove(k);
                 }
             }
@@ -139,6 +141,15 @@ impl Radio {
         }
         if let Some(v) = s.get("cableChannels").and_then(|v| v.as_bool()) {
             self.settings.cable_channels = v;
+        }
+        if let Some(v) = s.get("followMap").and_then(|v| v.as_bool()) {
+            self.settings.follow_map = v;
+        }
+        if let Some(v) = s.get("muxFollow").and_then(|v| v.as_bool()) {
+            self.settings.mux_follow = v;
+            if !v {
+                self.mux_follow.stop();
+            }
         }
         if let Some(v) = s.get("chatEnabled").and_then(|v| v.as_bool()) {
             self.settings.chat_enabled = v;

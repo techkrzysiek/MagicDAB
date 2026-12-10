@@ -1,9 +1,11 @@
 import { memo, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { ArrowDown } from 'lucide-react'
+import { ArrowDown, Download } from 'lucide-react'
 import { useStore } from '../store'
 import { useT } from '../i18n'
 import { ViewHeader, Markdown, safeUrl } from '../components/common'
 import type { LogLine } from '../types'
+import { downloadFile } from '../ws'
+import { androidApp, desktop } from '../desktop'
 
 // Parts of a log message worth a colour of their own. Addresses and client
 // numbers get a colour of their own each (the same one every time), so one
@@ -86,6 +88,7 @@ const LogRow = memo(function LogRow({ line }: { line: LogLine }) {
 export function LogView() {
   const t = useT()
   const lines = useStore((s) => s.logLines)
+  const logFile = androidApp || desktop
   const box = useRef<HTMLDivElement>(null)
   // Scrolled up: the lines stay as they were until the end is reached again
   // (new lines do not pull the view down nor shift what is being read).
@@ -111,6 +114,12 @@ export function LogView() {
     <>
       <ViewHeader />
       <div className="view-body log-view" ref={box} onScroll={onScroll}>
+        {/* (where the program writes its log into a file: the phone, Windows; to send on after a drive) */}
+        {logFile && (
+          <button className="btn log-save" onClick={() => downloadFile('log', 'magicdab.log')}>
+            <Download size={14} /> {t('log_save')}
+          </button>
+        )}
         {shown.map((l) => (
           <LogRow key={idOf(l)} line={l} />
         ))}

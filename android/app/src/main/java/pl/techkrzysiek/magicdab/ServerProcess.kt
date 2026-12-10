@@ -75,15 +75,22 @@ class ServerProcess(
         val exe = File(context.applicationInfo.nativeLibraryDir, "libmagicdab.so")
         val data = File(context.filesDir, "data").apply { mkdirs() }
         val port = MagicDab.port(context)
-        val builder = ProcessBuilder(
+        val args = mutableListOf(
             exe.path,
             "--listen", "127.0.0.1:$port",
             "--data-dir", data.path,
             // (no such folder: the interface built into the program is used)
             "--web-root", File(context.filesDir, "web").path,
-        ).directory(context.filesDir).redirectErrorStream(true)
+        )
+        // (debug builds: an rtl_tcp server instead of the stick while files/rtltcp
+        // holds its host:port, for the emulator and Android Auto's test head unit)
+        val debuggable = (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        val rtlTcp = File(context.filesDir, "rtltcp").takeIf { debuggable && it.isFile }?.readText()?.trim()?.takeIf { it.isNotEmpty() }
+        if (rtlTcp != null) args += listOf("--rtltcp", rtlTcp)
+        val builder = ProcessBuilder(args).directory(context.filesDir).redirectErrorStream(true)
         builder.environment().apply {
             put("MAGICDAB_TOKEN", MagicDab.token)
+            if (rtlTcp != null) put("MAGICDAB_TEST_RTLTCP", "1")
             // the stick, opened by the app (UsbBridge, crates/sdr/src/android_usb.rs)
             put("MAGICDAB_USB_SOCKET", usbSocket)
             // frpc for the tunnel, a program shipped like the server (build/android/build.sh; arm64 only)

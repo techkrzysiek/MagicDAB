@@ -3,9 +3,9 @@ import {
   Headphones, Layers, CalendarClock, GalleryVerticalEnd, MapPinned, ScanSearch, AudioWaveform, SlidersHorizontal,
   Ellipsis, Volume2, VolumeX, ScrollText, Info as InfoIcon, LogIn, LogOut, Play, Square, Users, Radio, FileCode2, X, RadioReceiver, Link2,
   MessagesSquare, LockKeyhole, Activity, Keyboard, Gauge, History, Power, Antenna, AudioLines, Lock, LockOpen, Network,
-  Shuffle,
+  Shuffle, Globe,
 } from 'lucide-react'
-import { useStore, type View } from './store'
+import { useStore, followedLabel, type View } from './store'
 import { androidApp, desktop, desktopToken, installApk } from './desktop'
 import { useT, weekday } from './i18n'
 import { setVolume, toggleMute, toggleAudio, logout, stopScan, tuningLocked, setAntenna, saveSettings } from './actions'
@@ -185,6 +185,7 @@ function NavRail() {
               <SlidersHorizontal /> {t('nav_settings')}
             </button>
           </div>
+          {admin && <TunnelSwitch onSetup={() => go('settings')} />}
           <button onClick={() => go('monitor')}>
             <AudioLines /> {t('nav_monitor')}
           </button>
@@ -335,12 +336,13 @@ function MiniPlayer() {
   const audioPlaying = useStore((s) => s.audioPlaying)
   const lvl = barsOf(signal, svc?.protection)
   const playback = useStore((s) => !!s.state?.playbackInfo)
+  const followed = useStore(followedLabel)
   return (
     <div className={'miniplayer' + (playback ? ' playback' : '')}>
       <button className="mp-main" onClick={() => set({ view: 'service' })}>
         {svc ? <Logo label={svc.label} sid={svc.sid} plain={!!svc.scids} small /> : <span className="mp-logo-empty" />}
         <span className="mp-txt">
-          <span className="mp-name">{svc ? svc.label : t('no_service')}</span>
+          <span className="mp-name">{svc ? svc.label : (followed ?? t('no_service'))}</span>
           <span className="mp-sub">
             {playback && <History size={13} className="pb-mark" />}
             <SignalMark signal={signal} level={lvl} />
@@ -648,11 +650,46 @@ function Notices() {
         <div key={n.id} className={'notice ' + n.level}>
           {n.message.startsWith('txdb_imported:')
             ? `${t('transmitters')}: ${n.message.split(':')[1]}`
-            : t(n.message)}
+            : n.message.startsWith('follow:')
+              ? t('follow_switched').replace('{ch}', n.message.split(':')[1]).replace('{ens}', n.message.split(':').slice(2).join(':'))
+              : t(n.message)}
         </div>
       ))}
     </div>
   )
+}
+
+/**
+ * The tunnel on and off in one tap (More), with its state: the phone that
+ * serves others from the road. Not set up yet (no subdomain): to Settings.
+ */
+function TunnelSwitch({ onSetup }: { onSetup: () => void }) {
+  const t = useT()
+  const tunnel = useStore((s) => s.settings?.settings?.tunnel)
+  const status = useStore((s) => s.tunnelStatus)
+  if (!tunnel) return null
+  const ready = !!tunnel.subdomain && !!tunnel.host
+  const on = !!tunnel.enabled
+  const state = on ? (status?.state ?? 'starting') : 'off'
+  const url = ready ? `https://${tunnel.subdomain}.${tunnel.host}` : ''
+  return (
+    <button
+      className={'tunnel-switch ' + state}
+      onClick={() => (ready ? saveSettings({ tunnel: { ...tunnel, enabled: !on } }) : onSetup())}
+      title={url || t('tunnel_setup')}
+    >
+      <Globe /> {t('tunnel_quick')}
+      <span className={'tunnel-state ' + state}>{ready ? t('tunnel_state_' + state) : t('tunnel_setup')}</span>
+    </button>
+  )
+}
+
+/** The station's multiplex faded: the follower looks for it on others (muxfollow.rs). */
+function FollowBanner() {
+  const t = useT()
+  const searching = useStore((s) => s.follow?.on && s.follow.searching)
+  if (!searching) return null
+  return <div className="scan-banner follow-banner">{t('follow_searching')}</div>
 }
 
 function ScanBanner() {
@@ -830,6 +867,7 @@ export default function App() {
         )}
         <UpdateBanner />
         <ScanBanner />
+        <FollowBanner />
         <PlaybackBar />
         <FileInputBar />
         <DeviceBanner />

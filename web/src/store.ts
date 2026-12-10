@@ -1,8 +1,9 @@
 import type { ApkProgressState } from './components/ApkProgress'
 import { useCallback } from 'react'
 import { create } from 'zustand'
-import type { AnnLogEntry, AudioFormat, AudioStats, ChangeEvent, DxHidden, DxResult, Dls, Ensemble, EnsembleEntry, Hello, LogLine, LogoVariant, RadioState, ServiceText, Signal, Slide, SpiDoc, SpiIssue, TiiState, DataProgress, FmState, LinkingState, LinkInfo, Listener, ApiToken, MonitorData, Stats, StatsPoint, DxRecState, JmlObject, TrafficEvent } from './types'
-import { androidApp } from './desktop'
+import type { AnnLogEntry, AudioFormat, AudioStats, ChangeEvent, DxHidden, DxResult, Dls, Ensemble, EnsembleEntry, Hello, LogLine, LogoVariant, RadioState, ServiceText, Signal, Slide, SpiDoc, SpiIssue, TiiState,
+  FollowState, DataProgress, FmState, LinkingState, LinkInfo, Listener, ApiToken, MonitorData, Stats, StatsPoint, DxRecState, JmlObject, TrafficEvent } from './types'
+import { androidApp, toHost } from './desktop'
 
 export interface GallerySlide {
   id: number
@@ -200,6 +201,7 @@ export interface Store {
   serviceList: EnsembleEntry[]
   time: { utc: number | null; lto: number; at: number }
   tii: TiiState | null
+  follow: FollowState | null
   tiiPairs: number[]
   admin: boolean
   /** token of the admin login for the chat */
@@ -356,6 +358,18 @@ export interface Store {
 
 let noticeId = 0
 
+/** The station the follower looks for while it searches (muxfollow.rs): its
+ *  label from the station list, shown instead of "No service" meanwhile. */
+export function followedLabel(s: Store): string | undefined {
+  const f = s.follow
+  if (!f?.searching || !f.chosen) return undefined
+  for (const e of s.serviceList) {
+    const x = e.services.find((v) => v.sid === f.chosen!.sid)
+    if (x) return x.label
+  }
+  return undefined
+}
+
 export const useStore = create<Store>((set, get) => ({
   connection: 'connecting',
   hello: null,
@@ -365,6 +379,7 @@ export const useStore = create<Store>((set, get) => ({
   serviceList: [],
   time: { utc: null, lto: 0, at: 0 },
   tii: null,
+  follow: null,
   tiiPairs: [],
   admin: false,
   chatToken: null,
@@ -465,6 +480,8 @@ export const useStore = create<Store>((set, get) => ({
     const next = f.includes(sid) ? f.filter((x) => x !== sid) : [...f, sid]
     save('favorites', next)
     set({ favorites: next })
+    // (the Android app lists them for the car: Android Auto)
+    toHost({ type: 'favorites', sids: next })
   },
   notify: (level, message) => {
     const id = ++noticeId

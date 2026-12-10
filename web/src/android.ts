@@ -15,6 +15,8 @@ export function initAndroid() {
   // receiver's state a while, when there is none yet: a new installation)
   let ready = false
   let readyTimer = 0
+  // the favourites the page keeps, for the car's list (Android Auto): once at the start, then with every change (store.ts)
+  toHost({ type: 'favorites', sids: useStore.getState().favorites })
   const sendReady = () => {
     if (ready) return
     ready = true

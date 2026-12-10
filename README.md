@@ -99,6 +99,12 @@ Help, ideas, tunnels for your server and the multiplex changes heard by MagicDAB
   It can serve others through the tunnel and show on the server map, its
   position from the phone's GPS (see `docs/android.md`, `docs/gps.md`). New versions come from the app (Settings >
   Internet > Updates; Android asks before it installs them).
+  **Android Auto (experimental):** the car lists the stations and multiplexes
+  the app found and plays them, also following a station to another
+  multiplex on the road. Android Auto shows an app installed from an APK only
+  with "Unknown sources" on: in Android Auto's settings tap "Version" ten
+  times (developer mode), then ⋮ > Developer settings > Unknown sources
+  ([screenshots](docs/android.md#android-auto-experimental)).
 - macOS (untested): download `MagicDAB-<version>-macos.zip` from
   [the latest release](https://github.com/techkrzysiek/MagicDAB/releases/latest),
   one program for Apple silicon and Intel. It is not signed by Apple:

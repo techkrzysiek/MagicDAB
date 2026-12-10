@@ -165,6 +165,69 @@ allowed, and the app hands the open device's file descriptor to the server.
   Android's question gives the permission for good). The server tries to open
   its input every 2 s, so a stick plugged in or allowed is used at once.
 
+### Android Auto (experimental)
+
+Experimental: tested with Android Auto's desktop head unit on an emulator so
+far; tell us on Discord or in GitHub issues what your car does.
+
+Android Auto lists an app installed from an APK (not from Google Play) only
+with "Unknown sources" on in its developer settings:
+
+1. Phone settings > Connected devices > Connection preferences > Android Auto
+   (or the Android Auto app), scroll to "Version" and tap it ten times; allow
+   the developer settings.
+2. The menu ⋮ at the top > Developer settings.
+3. Tick "Unknown sources", then disconnect and connect the car again.
+
+| ⋮ > Developer settings | Unknown sources |
+|---|---|
+| ![Android Auto settings: the menu with Developer settings](screenshots/aa-dev-menu.png) | ![Android Auto developer settings: Unknown sources ticked](screenshots/aa-unknown-sources.png) |
+
+In the car (desktop head unit, a recording of Polskie Radio 11A played to the app):
+
+| The player with the slideshow | Stations A to Z with their logos |
+|---|---|
+| ![Android Auto: MagicDAB playing PR Jedynka with its slide](screenshots/aa-player.png) | ![Android Auto: the stations with the logos received over the air](screenshots/aa-stations.png) |
+| **Multiplexes, with "Scan the band"** | **A band scan started in the car** |
+| ![Android Auto: the multiplexes and the band scan entry](screenshots/aa-multiplexes.png) | ![Android Auto: the band scan with its progress](screenshots/aa-scan.png) |
+
+`RadioService` is also the app's `MediaBrowserService` (`CarBrowser`), so
+Android Auto shows MagicDAB as a media app:
+
+- the car lists Favourites (the page's favourite stations, handed to the app
+  when they change), Stations (A to Z, one entry per station, on the
+  multiplex where the scans received it best) and Multiplexes (each with its
+  stations), from `GET /desktop/stations` (the station list of the scans);
+  the logos come by address from `LogoProvider` (`content://`, read access
+  granted to Android Auto and the system's media controls only);
+- a station chosen in the car, play/stop, the steering wheel's next/previous
+  (through the favourites, else A to Z) and a spoken "play ... on MagicDAB"
+  go to the server, which tunes and plays through its own sound output
+  (`POST /desktop/play`): no page is needed, the app may never have been
+  opened on the phone; a page playing on the phone stops then (one sound,
+  the car's station), and playing on the phone ends the car's;
+- another player taking the sound (in the car too) stops the server's; a
+  call or a short interruption pauses it until the sound comes back;
+- the car's player shows the station, its DLS, the multiplex with its SNR,
+  the slide (else the logo), and while tuning, with a weak signal or while
+  the station is looked for on another multiplex, what happens instead of
+  the DLS (`GET /desktop/now`, every 2 s while the car plays);
+- Android Auto pops up its "now playing" at every change of the metadata; only
+  a new station is announced, a new DLS, slide or SNR of the same station goes
+  with the advertisement attribute (`android.media.metadata.ADVERTISEMENT`),
+  which Android Auto documents as the update without the notification;
+- the player's button "Scan the band" (and the entry of the same name first
+  in Multiplexes, or in Stations while it is empty) starts a band scan and
+  stops it (`POST /desktop/scan`); meanwhile the player shows the channel and
+  how far the scan is, and after it the car's lists have what it found;
+- `onGetRoot` lets in Android Auto, the assistant, the system's media
+  controls and the app itself only.
+
+Updates of the APK keep working: the app stays a media app in the car.
+
+On the road the server follows the station to another multiplex when its own
+fades (`muxfollow.rs`, on by default in the app, Settings > Receiver).
+
 ### Server behaviour on Android
 
 All `cfg!(target_os = "android")` (Linux and Windows unchanged):

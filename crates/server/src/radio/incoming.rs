@@ -906,6 +906,8 @@ impl Radio {
                 let name = msg["name"].as_str().and_then(|n| match what {
                     "raw" => crate::rawrec::safe_name(n),
                     "dxrec" => crate::dxrec::safe_name(n),
+                    // the program's log (a phone on the road: what it did, to send on)
+                    "log" => (n == "magicdab.log").then(|| n.to_string()),
                     _ => None,
                 });
                 let Some(name) = name else { return };

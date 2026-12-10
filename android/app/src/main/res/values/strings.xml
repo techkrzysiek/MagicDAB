@@ -27,4 +27,21 @@
     <string name="update_tap_install">Tap to install</string>
     <string name="update_done">MagicDAB updated to %s</string>
     <string name="update_tap_open">Tap to open it</string>
+    <!-- Android Auto (CarBrowser) -->
+    <string name="car_stations">Stations</string>
+    <string name="car_muxes">Multiplexes</string>
+    <string name="car_searching">No signal: looking for the station</string>
+    <string name="car_no_receiver">The receiver is not running</string>
+    <string name="car_favorites">Favourites</string>
+    <string name="car_tuning">Tuning to %s</string>
+    <string name="car_no_sync">No signal on %s</string>
+    <string name="car_weak">Weak signal, the sound breaks up</string>
+    <string name="car_signal">%1$s, SNR %2$d dB</string>
+    <string name="car_starting">Starting the station</string>
+    <string name="car_no_tuner">No tuner: plug in the stick</string>
+    <string name="car_searching_on">Looking for the station: %s</string>
+    <string name="car_scan">Scan the band</string>
+    <string name="car_scan_stop">Stop the scan</string>
+    <string name="car_scanning">Scanning the band</string>
+    <string name="car_scan_progress">%1$s, %2$d of %3$d, found: %4$d</string>
 </resources>

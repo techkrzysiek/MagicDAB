@@ -1,7 +1,7 @@
 // WebSocket connection to the MagicDAB server.
 import { useStore, save, sessionGet, sessionSet } from './store'
 import type { JmlObject, LogoVariant, MonitorData, Stats, StatsPoint, TrafficEvent } from './types'
-import { desktopToken } from './desktop'
+import { desktopToken, saveInApp } from './desktop'
 import { dlsKey } from './util'
 import { restartChat } from './chat'
 import { player } from './audio/player'
@@ -228,6 +228,9 @@ function handleText(m: any) {
     case 'tii':
       st.set({ tii: m })
       break
+    case 'follow':
+      st.set({ follow: m })
+      break
     case 'tiiPairs':
       st.set({ tiiPairs: m.pairs })
       break
@@ -378,6 +381,8 @@ function handleText(m: any) {
       // a download asked for by downloadFile: its address works once
       if (typeof m.ticket === 'string' && m.for === 'carousel' && typeof m.name === 'string') {
         void fetchCarousel(m.name, m.ticket)
+      } else if (typeof m.ticket === 'string' && m.for === 'log') {
+        void fetchLog(m.ticket)
       } else if (typeof m.ticket === 'string' && (m.for === 'raw' || m.for === 'dxrec') && typeof m.name === 'string') {
         const a = document.createElement('a')
         a.href = `${location.pathname.replace(/[^/]*$/, '')}${m.for}/${encodeURIComponent(m.name)}?ticket=${encodeURIComponent(m.ticket)}`
@@ -558,13 +563,37 @@ function keepSession(m: any) {
 }
 
 /** An admin's download of a recording (raw IQ, DX): the server gives a ticket for it, the answer starts it. */
-export function downloadFile(what: 'raw' | 'dxrec', name: string) {
+export function downloadFile(what: 'raw' | 'dxrec' | 'log', name: string) {
   send({ type: 'ticket', for: what, name })
 }
 
 /** A complete pass of a carousel: its packets as they came (bin) or its objects (zip). */
 export function downloadCarousel(sid: string, scid: number, format: 'bin' | 'zip') {
   send({ type: 'ticket', for: 'carousel', sid, scid, format })
+}
+
+/** The program's log (Log > Save): in the Android app into the phone's Downloads, else a download. */
+async function fetchLog(ticket: string) {
+  try {
+    const r = await fetch(`${location.pathname.replace(/[^/]*$/, '')}logfile/magicdab.log?ticket=${encodeURIComponent(ticket)}`)
+    if (!r.ok) {
+      useStore.getState().notify('warning', 'log_save_none')
+      return
+    }
+    const name = (r.headers.get('content-disposition') ?? '').match(/filename="([^"]+)"/)?.[1] ?? 'magicdab.log'
+    const blob = await r.blob()
+    if (saveInApp(name, blob)) return
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = name
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 60_000)
+  } catch {
+    useStore.getState().notify('warning', 'log_save_none')
+  }
 }
 
 /** The download of a carousel pass (fetched: a refusal for too many is told, not saved as a file). */

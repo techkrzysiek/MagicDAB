@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { ArrowLeftRight, ChevronLeft, ChevronRight, Globe, ImageOff, Link2, ListTree, Loader2, Lock, Megaphone, Music2, Network } from 'lucide-react'
-import { useStore, useChannelAllowed } from '../store'
+import { useStore, useChannelAllowed, followedLabel } from '../store'
 import type { SlideProgress } from '../store'
 import { useT } from '../i18n'
 import { Logo, Flag, FavStar, CacheTag, SignalBars, Tip, useDismiss, scrollIntoList, safeUrl } from '../components/common'
@@ -419,13 +419,15 @@ function ServicePanel({ svc }: { svc?: Service }) {
   const noAudio = !!st && st.frames > 160 && st.auOk + st.auErrors === 0 && !weakSignal && !mixed
   // audio units come, but not one survived the error correction (a weak
   // signal, also in a DX recording of one): the silence explained
+  const followed = useStore(followedLabel)
   const tooWeak = !!st && st.frames > 160 && st.auOk === 0 && (st.auErrors > 0 || weakSignal) && !mixed
   const linkFm = !!svc && linkInfo?.sid === svc.sid && linkInfo.source === 'fm'
+  // (the follower searches: the station it looks for, not "No service")
   if (!svc) {
     return (
       <div className="service-panel">
         <div className="sp-head">
-          <div className="name" style={{ color: 'var(--text-secondary)' }}>{t('no_service')}</div>
+          <div className="name" style={{ color: 'var(--text-secondary)' }}>{followed ?? t('no_service')}</div>
         </div>
         <div className="slide-box">
           <div className="placeholder">

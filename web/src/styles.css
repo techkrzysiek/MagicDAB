@@ -3238,6 +3238,20 @@ table.table {
   user-select: text;
 }
 
+/* Save the log (the phone, Windows): above the lines, in the interface's font; it
+   stays at the top while the log is scrolled to its end (on a phone the whole log
+   would be in the way otherwise) */
+.log-view .log-save {
+  font-family: inherit;
+  margin-bottom: 8px;
+  display: flex;
+  width: fit-content;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.35);
+}
+
 .log-view .lg-line.WARN {
   background: color-mix(in srgb, var(--sig-mid) 10%, transparent);
 }
@@ -5448,6 +5462,17 @@ button.spi-logo:disabled {
 .tunnel-state.connecting,
 .tunnel-state.starting,
 .tunnel-state.downloading {
+  color: var(--sig-mid);
+}
+
+/* the tunnel in one tap (More): its state at the end of the row */
+.menu button.tunnel-switch .tunnel-state {
+  margin-left: auto;
+  font-weight: 600;
+}
+
+/* the follower looks for the station on other multiplexes (App.tsx FollowBanner) */
+.follow-banner {
   color: var(--sig-mid);
 }
 

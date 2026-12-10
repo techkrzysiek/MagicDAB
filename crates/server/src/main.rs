@@ -23,6 +23,7 @@ mod figcache;
 mod filedialog;
 mod firewall;
 mod fmradio;
+mod followhints;
 mod gainseek;
 mod gallery;
 mod gps;
@@ -33,6 +34,7 @@ mod linking;
 mod localtime;
 mod logbuf;
 mod monitor;
+mod muxfollow;
 mod public;
 mod radio;
 mod radiodns;
@@ -438,6 +440,12 @@ async fn main() {
         // the Android app: the phone's GPS fixes, and what keeps it running (gps.rs)
         .route("/desktop/location", post(desktop_location_handler))
         .route("/desktop/app", get(desktop_app_handler))
+        .route("/desktop/play", post(desktop_play_handler))
+        .route("/desktop/now", get(desktop_now_handler))
+        .route("/desktop/scan", post(desktop_scan_handler))
+        .route("/desktop/stations", get(desktop_stations_handler))
+        .route("/desktop/logo/{sid}", get(desktop_logo_handler))
+        .route("/desktop/slide/{sid}", get(desktop_slide_handler))
         .route("/server_time", get(server_time_handler))
         // the background picture of the interface (background.rs)
         .route("/background/upload", post(background_upload).layer(axum::extract::DefaultBodyLimit::max(background::MAX_BYTES)))
@@ -446,6 +454,7 @@ async fn main() {
         .route("/dxrec/upload", post(dxrec_upload_handler).layer(axum::extract::DefaultBodyLimit::max(dxrec::UPLOAD_MAX as usize + 4096)))
         .route("/dxrec/{name}", get(dxrec_download_handler))
         .route("/raw/{name}", get(raw_download_handler))
+        .route("/logfile/{name}", get(log_download_handler))
         .route("/carousel/{name}", get(carousel_handler))
         .route("/stream/{name}", get(stream_handler))
         .route("/audio/{sid}", get(audio_socket_handler))
@@ -599,6 +608,78 @@ async fn desktop_app_handler(headers: axum::http::HeaderMap) -> axum::response::
     }
     let (gps, serve) = gps::app_wants();
     axum::Json(serde_json::json!({ "gps": gps, "serve": serve })).into_response()
+}
+
+/// The Android app's player without its page (Android Auto, RadioService):
+/// asks of the radio thread, the window's token in `x-magicdab-instance`.
+async fn desktop_ask(state: &AppState, headers: &axum::http::HeaderMap, req: radio::ApiRequest) -> axum::response::Response {
+    let token = headers.get("x-magicdab-instance").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if !desktop::is_token(token) {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    if state.radio.send(radio::Command::Api(req, tx)).is_err() {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    match rx.await {
+        Ok(radio::ApiReply::Json(code, v)) => {
+            (axum::http::StatusCode::from_u16(code).unwrap_or(axum::http::StatusCode::OK), axum::Json(v)).into_response()
+        }
+        Ok(radio::ApiReply::Bytes(mime, data)) => ([(axum::http::header::CONTENT_TYPE, mime)], data.to_vec()).into_response(),
+        Ok(radio::ApiReply::File(mime, path)) => match tokio::fs::read(&path).await {
+            Ok(data) => ([(axum::http::header::CONTENT_TYPE, mime)], data).into_response(),
+            Err(_) => axum::http::StatusCode::NOT_FOUND.into_response(),
+        },
+        Err(_) => axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+/// `{"play": true, "channel": "11D", "sid": 12345}` (channel and sid may be
+/// left out: the station tuned), `{"play": false}`.
+async fn desktop_play_handler(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    axum::Json(v): axum::Json<serde_json::Value>,
+) -> axum::response::Response {
+    let play = v["play"].as_bool().unwrap_or(true);
+    let channel = v["channel"].as_str().map(|c| c.to_uppercase());
+    let sid = v["sid"].as_u64().and_then(|s| u32::try_from(s).ok());
+    desktop_ask(&state, &headers, radio::ApiRequest::AppPlay { play, channel, sid }).await
+}
+
+async fn desktop_now_handler(State(state): State<AppState>, headers: axum::http::HeaderMap) -> axum::response::Response {
+    desktop_ask(&state, &headers, radio::ApiRequest::AppNow).await
+}
+
+/// A band scan from the car (Android Auto): `start` true starts it, false stops it.
+async fn desktop_scan_handler(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    axum::Json(v): axum::Json<serde_json::Value>,
+) -> axum::response::Response {
+    let start = v["start"].as_bool().unwrap_or(true);
+    desktop_ask(&state, &headers, radio::ApiRequest::Scan { start, who: "the app (Android Auto)".into(), admin: true }).await
+}
+
+/// The station list (every multiplex of the scans) for the car's browser.
+async fn desktop_stations_handler(State(state): State<AppState>, headers: axum::http::HeaderMap) -> axum::response::Response {
+    desktop_ask(&state, &headers, radio::ApiRequest::Services { all: true }).await
+}
+
+async fn desktop_logo_handler(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Path(sid): axum::extract::Path<u32>,
+) -> axum::response::Response {
+    desktop_ask(&state, &headers, radio::ApiRequest::Logo { sid }).await
+}
+
+async fn desktop_slide_handler(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Path(sid): axum::extract::Path<u32>,
+) -> axum::response::Response {
+    desktop_ask(&state, &headers, radio::ApiRequest::Slide { sid }).await
 }
 
 /// Windows application: where the running MagicDAB leaves its port and
@@ -834,6 +915,31 @@ fn admin_query(state: &AppState, query: &std::collections::HashMap<String, Strin
 /// (`?token=`, for scripts).
 fn may_download(state: &AppState, query: &std::collections::HashMap<String, String>, what: &str, name: &str) -> bool {
     query.get("ticket").is_some_and(|t| state.hub.take_ticket(t, what, name)) || admin_query(state, query)
+}
+
+/// The program's log file for the admin (where it writes one: Windows, the
+/// Android app), the one before it too (it is rotated at 2 MB): a drive with
+/// the phone, sent on afterwards.
+async fn log_download_handler(
+    State(state): State<AppState>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+    axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> axum::response::Response {
+    use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
+    use axum::http::StatusCode;
+    if name != "magicdab.log" || !may_download(&state, &query, "log", &name) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let path = state.data_dir.join("magicdab.log");
+    let mut body = tokio::fs::read(path.with_extension("log.1")).await.unwrap_or_default();
+    match tokio::fs::read(&path).await {
+        Ok(b) => body.extend(b),
+        Err(_) if body.is_empty() => return StatusCode::NOT_FOUND.into_response(),
+        Err(_) => {}
+    }
+    let file = format!("magicdab-{}.log", chrono::Local::now().format("%Y%m%d-%H%M"));
+    ([(CONTENT_TYPE, "text/plain; charset=utf-8".to_string()), (CONTENT_DISPOSITION, format!("attachment; filename=\"{file}\""))], body)
+        .into_response()
 }
 
 /// A DX recording for the admin (dxrec.rs), paced: the listeners' audio

@@ -114,6 +114,10 @@ pub async fn handle(socket: WebSocket, hub: Arc<Hub>, radio: Sender<Command>, me
     let (broken_w, end_w) = (broken.clone(), writer_end.clone());
     // kicked, banned, or of a network refused later
     let ip: Option<std::net::IpAddr> = meta.ip.parse().ok();
+    // (a page on this computer: a loopback connection does not die unnoticed,
+    // its socket closes with the program; the Android app's page goes quiet
+    // for minutes in the background, and was dropped with its sound)
+    let local = meta.local;
     let mut access_events = crate::access::get().events();
 
     let writer = tokio::spawn(async move {
@@ -164,7 +168,7 @@ pub async fn handle(socket: WebSocket, hub: Arc<Hub>, radio: Sender<Command>, me
                 }
                 _ = ping.tick() => {
                     let quiet = seen.lock().unwrap().elapsed();
-                    if quiet > Duration::from_secs(60) {
+                    if quiet > Duration::from_secs(60) && !local {
                         break Some(format!("no answer for {} s (connection dead)", quiet.as_secs()));
                     }
                     if let Err(e) = send_to(&mut sink, Message::Ping(Vec::new().into())).await {

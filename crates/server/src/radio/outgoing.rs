@@ -361,6 +361,9 @@ impl Radio {
         self.hub.send(client, text(&self.signal_json()));
         self.hub.send(client, text(&self.time_json()));
         self.hub.send(client, text(self.tii_for(client)));
+        if self.settings.mux_follow {
+            self.hub.send(client, text(&self.follow_json()));
+        }
         self.hub.send(client, text(&self.spi.list_json(&self.logo_sids())));
         self.hub.send(client, text(&self.spi.epg_index_json()));
         if !self.dx_results.is_empty() {

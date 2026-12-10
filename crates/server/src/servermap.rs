@@ -8,6 +8,7 @@ use crate::config::Settings;
 use crate::public::PublicInfo;
 use crate::servicelist::{now, DataEntry, FormatEntry, ServiceList, SubchEntry};
 use crate::spi::SpiStore;
+use crate::txdb::TxDb;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use magicdab_sdr::DeviceConfig;
 use parking_lot::Mutex;
@@ -244,11 +245,49 @@ pub struct Received {
     pub last_seen: i64,
     pub source: &'static str,
     pub tii: Vec<String>,
+    /// The transmitters of those codes in the server's own transmitter list
+    /// (the CSV imported in Settings > TII): those it has, in the order of `tii`.
+    pub transmitters: Vec<TiiTransmitter>,
     /// Its radio stations, for the station list.
     pub stations: Vec<Station>,
     pub frequency: u32,
     pub subchannels: Vec<SubchEntry>,
     pub data: Vec<DataEntry>,
+}
+
+/// A TII code with the transmitter the server's list names for it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TiiTransmitter {
+    pub code: String,
+    pub name: String,
+    pub country: String,
+    pub lat: f64,
+    pub lon: f64,
+    /// Above sea level, of the site and of the antenna over the ground (m; 0: not in the list).
+    pub altitude: f64,
+    pub height: f64,
+    pub erp_kw: f32,
+    pub polarization: String,
+}
+
+impl TiiTransmitter {
+    /// The transmitter of a code ("main-sub") heard on `e`, as `TxDb::find`
+    /// names it (near: the server's own location, which does not go out).
+    fn of(code: &str, e: &crate::servicelist::EnsembleEntry, txdb: &TxDb, near: Option<(f64, f64)>) -> Option<Self> {
+        let (main, sub) = code.split_once('-')?;
+        let t = txdb.find(e.eid, Some(e.ecc), main.parse().ok()?, sub.parse().ok()?, e.frequency, near)?;
+        Some(TiiTransmitter {
+            code: code.to_string(),
+            name: t.location.trim().to_string(),
+            country: t.country.clone(),
+            lat: t.lat,
+            lon: t.lon,
+            altitude: t.altitude,
+            height: t.height,
+            erp_kw: t.power_kw,
+            polarization: t.polarization.clone(),
+        })
+    }
 }
 
 /// A radio station of the station list.
@@ -270,7 +309,9 @@ pub struct Station {
 }
 
 impl Snapshot {
-    pub fn build(s: &Settings, p: &PublicInfo, list: &ServiceList, scanning: bool) -> Snapshot {
+    pub fn build(s: &Settings, p: &PublicInfo, list: &ServiceList, txdb: &TxDb, scanning: bool) -> Snapshot {
+        // (the exact location: only to pick among transmitters of the same code)
+        let near = s.location.as_ref().map(|l| (l.lat, l.lon));
         // (during a scan the receiver hops through the band: see merge)
         // (the cable channels are not over the air: never on the map)
         let now = p.channel.clone().filter(|c| !scanning && !magicdab_dab::consts::is_cable(c)).map(|channel| Now {
@@ -322,6 +363,7 @@ impl Snapshot {
                     last_seen: e.last_seen,
                     source: source(s, &e.channel),
                     tii: e.tii.iter().take(MAX_TII).cloned().collect(),
+                    transmitters: e.tii.iter().take(MAX_TII).filter_map(|c| TiiTransmitter::of(c, e, txdb, near)).collect(),
                     stations: e
                         .services
                         .iter()
@@ -420,6 +462,18 @@ pub fn payload(t: &Target, s: &Snapshot) -> Value {
             "lastSeen": e.last_seen,
             "source": e.source,
             "tii": e.tii,
+            // (each code the server's transmitter list knows: what the list says)
+            "tiiTransmitters": e.transmitters.iter().map(|t| json!({
+                "code": t.code,
+                "name": clip(&t.name, 64),
+                "country": clip(&t.country, 3),
+                "lat": round(t.lat, 4),
+                "lon": round(t.lon, 4),
+                "altitude": round(t.altitude, 0),
+                "height": round(t.height, 0),
+                "erp": round(t.erp_kw as f64, 3),
+                "polarization": clip(&t.polarization, 3),
+            })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
         "stations": version(stations_key(s)),
     })
@@ -1823,6 +1877,25 @@ mod tests {
     }
 
     #[test]
+    fn a_tii_code_goes_with_the_transmitter_of_the_servers_list() {
+        let s = settings();
+        let mut db = TxDb::default();
+        db.parse(
+            "id;country;channel;label;eid;tii;location;lat;lon;alt;height;pol;freq;power\n\
+             1;PL;5A;MUX 5A;1A2B;0102;Testville/Hill;52.123456;21.654321;412;60;V;174.928;2.5\n\
+             2;PL;7D;OTHER;7D01;0103;Elsewhere;50.0;19.0;0;0;V;194.064;1\n",
+        );
+        let p = payload(&Target::from_settings(&s), &Snapshot::build(&s, &public(), &list(), &db, false));
+        // the codes the list knows (1-2 of the sixteen heard), with what it says
+        assert_eq!(
+            p["ensembles"][0]["tiiTransmitters"],
+            json!([{"code": "1-2", "name": "Testville/Hill", "country": "PL", "lat": 52.1235, "lon": 21.6543,
+                    "altitude": 412.0, "height": 60.0, "erp": 2.5, "polarization": "V"}])
+        );
+        assert_eq!(p["ensembles"][1]["tiiTransmitters"], json!([]));
+    }
+
+    #[test]
     fn payload_of_a_tunnelled_server() {
         let s = settings();
         let t = Target::from_settings(&s);
@@ -1830,7 +1903,7 @@ mod tests {
             t,
             Target { enabled: true, map: DEFAULT_URL.into(), url: Some("https://example-dab.dxserver.eu".into()), problem: None }
         );
-        let p = payload(&t, &Snapshot::build(&s, &public(), &list(), false));
+        let p = payload(&t, &Snapshot::build(&s, &public(), &list(), &TxDb::default(), false));
         assert_eq!(p["name"], "Example DAB");
         assert_eq!(p["url"], "https://example-dab.dxserver.eu");
         // about 1 km, not the receiver's exact place
@@ -1849,7 +1922,7 @@ mod tests {
         assert_eq!(e.len(), 3);
         assert_eq!(
             e[0],
-            json!({"channel": "5A", "eid": "1A2B", "ecc": "E2", "label": "MUX 5A", "services": 2, "snr": 12.3, "lastSeen": 100, "source": "air", "tii": (0..16).map(|i| format!("1-{i}")).collect::<Vec<_>>()})
+            json!({"channel": "5A", "eid": "1A2B", "ecc": "E2", "label": "MUX 5A", "services": 2, "snr": 12.3, "lastSeen": 100, "source": "air", "tii": (0..16).map(|i| format!("1-{i}")).collect::<Vec<_>>(), "tiiTransmitters": []})
         );
         // streams and recordings are not reception
         assert_eq!(e[1]["source"], "file");
@@ -1868,7 +1941,7 @@ mod tests {
         assert_eq!(c.contact.chars().count(), 200);
         let mut s = settings();
         s.server_map.contact = "owner@example.org".into();
-        let p = payload(&Target::from_settings(&s), &Snapshot::build(&s, &public(), &list(), false));
+        let p = payload(&Target::from_settings(&s), &Snapshot::build(&s, &public(), &list(), &TxDb::default(), false));
         assert_eq!((p["contact"].as_str(), p["contactPublic"].as_bool()), (Some("owner@example.org"), Some(false)));
     }
 
@@ -1885,7 +1958,7 @@ mod tests {
         let mut p = public();
         p.synced = false;
         p.channel = None;
-        let v = payload(&Target::from_settings(&s), &Snapshot::build(&s, &p, &l, false));
+        let v = payload(&Target::from_settings(&s), &Snapshot::build(&s, &p, &l, &TxDb::default(), false));
         assert_eq!(v["name"].as_str().unwrap().chars().count(), 64);
         assert_eq!(v["description"].as_str().unwrap().len(), 1000);
         assert_eq!(v["tuner"], "none");
@@ -1897,39 +1970,39 @@ mod tests {
         assert_eq!(e[99]["lastSeen"], 149);
         // an unnamed station still has a name
         s.station_name = " ".into();
-        assert_eq!(payload(&Target::from_settings(&s), &Snapshot::build(&s, &p, &l, false))["name"], "MagicDAB");
+        assert_eq!(payload(&Target::from_settings(&s), &Snapshot::build(&s, &p, &l, &TxDb::default(), false))["name"], "MagicDAB");
     }
 
     #[test]
     fn scan_keeps_the_multiplex() {
         let s = settings();
-        let before = Snapshot::build(&s, &public(), &list(), false);
+        let before = Snapshot::build(&s, &public(), &list(), &TxDb::default(), false);
         let mut hopping = public();
         hopping.channel = Some("5B".into());
-        let scan = Snapshot::build(&s, &hopping, &list(), true);
+        let scan = Snapshot::build(&s, &hopping, &list(), &TxDb::default(), true);
         assert!(scan.now.is_none());
         let merged = merge(Some(&before), scan);
         assert!(merged.scanning);
         assert_eq!(merged.now.as_ref().map(|n| n.channel.as_str()), Some("12C"));
         // and after the scan the multiplex it is on
-        assert_eq!(merge(Some(&merged), Snapshot::build(&s, &hopping, &list(), false)).now.unwrap().channel, "5B");
+        assert_eq!(merge(Some(&merged), Snapshot::build(&s, &hopping, &list(), &TxDb::default(), false)).now.unwrap().channel, "5B");
     }
 
     #[test]
     fn early_updates_only_for_what_matters() {
         let s = settings();
         let t = Target::from_settings(&s);
-        let k = key(&t, &Snapshot::build(&s, &public(), &list(), false));
+        let k = key(&t, &Snapshot::build(&s, &public(), &list(), &TxDb::default(), false));
         let mut p = public();
         p.listeners = 7;
         p.snr = 3.0;
         p.label = "Another station".into();
-        assert_eq!(key(&t, &Snapshot::build(&s, &p, &list(), false)), k);
+        assert_eq!(key(&t, &Snapshot::build(&s, &p, &list(), &TxDb::default(), false)), k);
         p.channel = Some("5A".into());
-        assert_ne!(key(&t, &Snapshot::build(&s, &p, &list(), false)), k);
+        assert_ne!(key(&t, &Snapshot::build(&s, &p, &list(), &TxDb::default(), false)), k);
         let mut renamed = s.clone();
         renamed.station_name = "Example DX".into();
-        assert_ne!(key(&t, &Snapshot::build(&renamed, &public(), &list(), false)), k);
+        assert_ne!(key(&t, &Snapshot::build(&renamed, &public(), &list(), &TxDb::default(), false)), k);
     }
 
     #[test]
@@ -2126,7 +2199,7 @@ mod tests {
     #[test]
     fn the_station_list_is_judged_without_the_signal() {
         let s = settings();
-        let snap = Snapshot::build(&s, &public(), &list(), false);
+        let snap = Snapshot::build(&s, &public(), &list(), &TxDb::default(), false);
         let k = stations_key(&snap);
         let mut l = list();
         for e in &mut l.ensembles {
@@ -2134,14 +2207,17 @@ mod tests {
             e.last_seen += 1000;
             e.tii.clear();
         }
-        assert_eq!(stations_key(&Snapshot::build(&s, &public(), &l, false)), k);
+        assert_eq!(stations_key(&Snapshot::build(&s, &public(), &l, &TxDb::default(), false)), k);
         l.ensembles[0].services[0].bitrate = 64;
-        assert_ne!(stations_key(&Snapshot::build(&s, &public(), &l, false)), k);
+        assert_ne!(stations_key(&Snapshot::build(&s, &public(), &l, &TxDb::default(), false)), k);
         // the entry does not change with the list, nor the list with a listener
         let mut p = public();
         p.listeners = 9;
-        assert_eq!(stations_key(&Snapshot::build(&s, &p, &list(), false)), k);
-        assert_eq!(key(&Target::from_settings(&s), &Snapshot::build(&s, &public(), &l, false)), key(&Target::from_settings(&s), &snap));
+        assert_eq!(stations_key(&Snapshot::build(&s, &p, &list(), &TxDb::default(), false)), k);
+        assert_eq!(
+            key(&Target::from_settings(&s), &Snapshot::build(&s, &public(), &l, &TxDb::default(), false)),
+            key(&Target::from_settings(&s), &snap)
+        );
         assert_eq!(version(0x9f2c4b1e7a3d5c80), "9f2c4b1e7a3d5c80");
         assert_eq!(payload(&Target::from_settings(&s), &snap)["stations"], version(k));
     }
@@ -2233,7 +2309,7 @@ mod tests {
                 e.services.push(ServiceEntry { sid: 0x4A91 + i, label: format!("Radio {i}"), ..e.services[0].clone() });
             }
         }
-        let snap = Snapshot::build(&s, &public(), &l, false);
+        let snap = Snapshot::build(&s, &public(), &l, &TxDb::default(), false);
         let (k, stations) = (key(&target, &snap), stations_key(&snap));
         let mut w = Worker { target, ..Default::default() };
         // the registration tells the version of the list; the map holds none

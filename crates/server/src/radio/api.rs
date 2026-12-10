@@ -52,6 +52,16 @@ pub enum ApiRequest {
     Monitor {
         history: bool,
     },
+    /// The Android app plays without its page (Android Auto): the program's
+    /// own sound output plays the station (`channel`/`sid` when given, else
+    /// the main one), or stops (`play` false).
+    AppPlay {
+        play: bool,
+        channel: Option<String>,
+        sid: Option<u32>,
+    },
+    /// What plays, for the app's player (Android Auto's screen).
+    AppNow,
 }
 
 #[derive(Clone)]
@@ -136,7 +146,18 @@ impl Radio {
             }
             ApiRequest::Services { all } => {
                 if all {
-                    return ok(untyped(self.service_list_json()));
+                    // (with the logo each station has now: the car's lists address a logo
+                    // by it, so one that comes later over the air is shown - Android Auto
+                    // keeps the picture of an address it was given)
+                    let mut v = untyped(self.service_list_json());
+                    for e in v["ensembles"].as_array_mut().into_iter().flatten() {
+                        let ecc = e["ecc"].as_u64().unwrap_or(0) as u8;
+                        for s in e["services"].as_array_mut().into_iter().flatten() {
+                            let (Some(sid), ecc) = (s["sid"].as_u64(), s["ecc"].as_u64().map_or(ecc, |x| x as u8)) else { continue };
+                            s["logo"] = json!(self.spi.best_logo(sid as u32, ecc).map(|(file, _)| file));
+                        }
+                    }
+                    return ok(v);
                 }
                 let ch = self.channel.as_deref();
                 let ens = view::ensemble(&self.ensemble, &self.labels, ch, self.frequency);
@@ -170,6 +191,22 @@ impl Radio {
             ApiRequest::Tii => ok(untyped(self.tii_json())),
             ApiRequest::Tune { channel, sid, who, admin } => self.api_tune(channel, sid, &who, admin),
             ApiRequest::Monitor { history } => ok(self.api_monitor(history)),
+            ApiRequest::AppPlay { play, channel, sid } => {
+                if play && (channel.is_some() || sid.is_some()) {
+                    if let ApiReply::Json(code, v) = self.api_tune(channel, sid, "the app (Android Auto)", true) {
+                        if code >= 300 {
+                            return ApiReply::Json(code, v);
+                        }
+                    }
+                }
+                if play != self.app_play {
+                    log::info!("the app (Android Auto): {}", if play { "plays" } else { "stops" });
+                }
+                self.app_play = play;
+                self.update_decoding();
+                ok(self.app_now())
+            }
+            ApiRequest::AppNow => ok(self.app_now()),
             ApiRequest::Scan { start, who, admin } => {
                 if !start {
                     if self.scan.is_some() {
@@ -306,6 +343,41 @@ impl Radio {
 
     /// Tunes the main receiver (`channel`) and makes `sid` its station, as a
     /// listener with the tuning password would (an admin token: as the admin).
+    /// What plays: the station, its text, the multiplex, the signal, and
+    /// whether the follower looks for the station elsewhere (muxfollow.rs).
+    fn app_now(&self) -> Value {
+        let key = self.main_service;
+        let st = key.and_then(|k| self.services.get(&k));
+        json!({
+            "playing": self.app_play && self.speaker_on.is_some(),
+            "app": self.app_play,
+            "channel": self.channel,
+            "eid": self.ensemble.eid,
+            "ensemble": self.ensemble.label.as_ref().map(|l| l.text.trim().to_string()),
+            "sid": key.map(|k| k.sid),
+            "station": key.and_then(|k| self.ensemble.services.get(&k.sid)).and_then(|s| s.label.as_ref()).map(|l| l.text.trim().to_string()),
+            "dls": st.and_then(|s| s.dls.as_ref()).map(|d| d.text.clone()),
+            "slide": st.is_some_and(|s| s.slide.is_some()),
+            // (a new slide: the app fetches it again)
+            "slideAt": st.and_then(|s| s.slide.as_ref()).and_then(|(h, _)| h["received"].as_i64()),
+            "synced": self.signal.synced,
+            "snr": self.signal.snr,
+            "tunedForMs": self.tuned_at.elapsed().as_millis() as u64,
+            // (since the last audio of the station: a gap the car's screen may show)
+            "audioAgeMs": key.and_then(|k| self.last_audio.get(&k)).map(|t| t.elapsed().as_millis() as u64),
+            "searching": self.mux_follow.searching(),
+            // (the tuner works: without it the car says to plug it in, not that it searches)
+            "device": self.device_running,
+            // (a band scan by hand, not one in the background or a DX scan: the car shows its progress)
+            "scan": self.scan.as_ref().filter(|s| s.dx.is_none() && !s.silent).map(|s| json!({
+                "channel": s.channels.get(s.index),
+                "index": (s.index + 1).min(s.channels.len()),
+                "total": s.channels.len(),
+                "found": s.found,
+            })),
+        })
+    }
+
     fn api_tune(&mut self, channel: Option<String>, sid: Option<u32>, who: &str, admin: bool) -> ApiReply {
         let channel = channel.map(|c| c.to_uppercase());
         if channel.is_none() && sid.is_none() {

@@ -331,6 +331,10 @@ class MainActivity : Activity() {
                 if (on) askForNotifications()
             }
             "scanning" -> RadioService.instance?.setScanning(m.optBoolean("value"))
+            // the page's favourite stations (web/src/store.ts): the car lists them first (CarBrowser)
+            "favorites" -> m.optJSONArray("sids")?.let { a ->
+                CarBrowser.saveFavorites(this, (0 until a.length()).map { a.optLong(it) })
+            }
             "media" -> RadioService.instance?.setMedia(
                 m.optString("title"),
                 m.optString("artist"),
