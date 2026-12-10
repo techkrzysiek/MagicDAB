@@ -71,6 +71,12 @@ const SWEEP_AFTER: Duration = Duration::from_millis(2500);
 const SWEEP_AGAIN: Duration = Duration::from_secs(30);
 /// SNR below which a synchronised channel is swept too, once per tuning (dB).
 const POOR_SNR: f32 = 8.0;
+/// A sweep for poor reception beats what the gain gave before the trouble when
+/// that is this recent; later, what it gives now. Noise for 10 to 40 s at every
+/// gain (an interferer near the antenna) made a sweep measure the start in the
+/// noise and leave the gain far down for minutes (a log from the UK, 09.12:
+/// 19.7 dB -> 0.0 dB by a sweep at SNR 1.9 dB, 18 dB before).
+const GOOD_FRESH: Duration = Duration::from_secs(45);
 /// SNR from which the gain is left alone (dB). DAB+ is decoded without errors
 /// from about 15 dB, but a distant multiplex fades: the SNR above it is the
 /// margin for its fades, worth a probe now and then. Above this nothing is
@@ -289,6 +295,8 @@ pub struct GainSeeker {
     sweep_again: Duration,
     /// Smoothed SNR of the synchronised signal (dB).
     snr_avg: Option<f32>,
+    /// The smoothed SNR while it was not poor, and when (`GOOD_FRESH`).
+    snr_good: Option<(f32, Instant)>,
     /// First synchronisation after tuning; good FIBs counted from a time on,
     /// and whether the last `STALL` brought too few.
     synced_at: Option<Instant>,
@@ -328,6 +336,7 @@ impl GainSeeker {
             lost_since: None,
             sweep_again: SWEEP_AGAIN,
             snr_avg: None,
+            snr_good: None,
             synced_at: None,
             fib_mark: None,
             stalled: false,
@@ -392,6 +401,7 @@ impl GainSeeker {
         self.lost_since = None;
         self.sweep_again = SWEEP_AGAIN;
         self.snr_avg = None;
+        self.snr_good = None;
         self.synced_at = None;
         self.fib_mark = None;
         self.stalled = false;
@@ -448,6 +458,9 @@ impl GainSeeker {
             }
             self.synced_at.get_or_insert(now);
             self.snr_avg = Some(self.snr_avg.map_or(snr, |a| a + 0.1 * (snr - a)));
+            if snr >= POOR_SNR {
+                self.snr_good = self.snr_avg.map(|a| (a, now));
+            }
         }
         // the FIC's progress, from the synchronisation on
         if self.synced_at.is_some() {
@@ -500,7 +513,10 @@ impl GainSeeker {
                 !self.swept
             };
             if now.duration_since(since) >= SWEEP_AFTER && again && sweep && !self.rising {
-                return self.start_sweep(now, true, self.snr_avg.filter(|_| smart()));
+                // (another gain has to beat what this one gave just before; after
+                // a long trouble, what it gives now)
+                let before = self.snr_good.filter(|(_, t)| now.duration_since(*t) < GOOD_FRESH).map(|(s, _)| s).or(self.snr_avg);
+                return self.start_sweep(now, true, before.filter(|_| smart()));
             }
         } else {
             self.trouble_since = None;
@@ -1192,6 +1208,41 @@ mod tests {
         });
         assert!(lowest >= 20.0, "the ceiling went down to {lowest:.1} dB");
         assert!(GAINS[g.ceiling] >= 20.0, "ceiling {:.1} dB", GAINS[g.ceiling]);
+    }
+
+    /// Noise at every gain for 20 s, a few times (an interferer near the
+    /// antenna; a log from the UK, 09.12): the sweeps in it must not leave
+    /// the gain far down, where the reception is worse once the noise is gone.
+    #[test]
+    fn noise_at_every_gain_for_a_while_does_not_take_the_gain_down() {
+        // 18 dB at the learned 16.6 dB and up; while the noise lasts, a little
+        // better at low gains (the interferer overloads less), synchronised,
+        // the audio gone
+        let curve = |db: f32| (6.0 + db).min(18.0);
+        let noisy = |db: f32| if db < 8.0 { 9.0 } else { -3.5 };
+        let mut g = GainSeeker::new();
+        g.learn_db("5D", 16.6);
+        let start = g.retune("5D", &GAINS).unwrap();
+        let mut dev = Device { gain: start, ceiling: start, limit: 16, ticks: 0, changes: 0, over: 0 };
+        let t0 = Instant::now();
+        let mut low_for = 0;
+        for k in 0..240 * 4u64 {
+            let noise = matches!(k, 80..160 | 400..460 | 720..800);
+            let db = GAINS[dev.gain];
+            let snr = if noise { noisy(db) } else { curve(db) };
+            let r =
+                Report { synced: true, snr, null_snr: snr, ber: 0.0, gain: Some(dev.gain), room: dev.room(), audio: !noise, fibs: k * 10 };
+            if let Some(c) = g.on_signal(r, t0 + Duration::from_millis(250 * k)) {
+                dev.apply(c);
+            }
+            dev.agc();
+            // (a quarter of a second each: the time spent far down without the noise)
+            if !noise && GAINS[g.ceiling] < 10.0 {
+                low_for += 1;
+            }
+        }
+        assert!(low_for <= 40, "{} s far down after the noise", low_for / 4);
+        assert!(GAINS[g.ceiling] >= 12.0, "ceiling {:.1} dB", GAINS[g.ceiling]);
     }
 
     /// Poor reception at a gain far below what the level allows (left there by
