@@ -245,6 +245,10 @@ impl Radio {
         if let Some(v) = s.get("internet").and_then(|v| v.as_bool()) {
             self.settings.internet = v;
         }
+        if let Some(v) = s.get("radiodnsPlayingOnly").and_then(|v| v.as_bool()) {
+            self.settings.radiodns_playing_only = v;
+            self.request_radiodns();
+        }
         // a receiver kept on one channel, one station (null or empty: none)
         let mut locks = false;
         if let Some(v) = s.get("lockChannel") {

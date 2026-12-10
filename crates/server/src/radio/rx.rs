@@ -405,11 +405,21 @@ impl Radio {
         let Some(tx) = self.radiodns.clone() else { return };
         let Some(eid) = self.ensemble.eid else { return };
         let known = Arc::new(self.logo_sids());
+        // (the phone: the stations listened to only, not every one of the
+        // multiplex - mobile data; the car's station is the main one)
+        let playing: Option<Vec<u32>> = self.settings.radiodns_playing_only.then(|| {
+            let mut v: Vec<u32> = self.hub.wanted_services(0).into_iter().map(|(k, _, _)| k.sid).collect();
+            v.extend(self.main_service.map(|k| k.sid));
+            v
+        });
         // the programme information of today and tomorrow (local days), again
         // after some hours and when the day changes
         let today = crate::localtime::now();
         let days = [today.format("%Y%m%d").to_string(), (today + chrono::Duration::days(1)).format("%Y%m%d").to_string()];
         for s in self.ensemble.services.values().filter(|s| s.is_audio() && !s.is_data) {
+            if playing.as_ref().is_some_and(|p| !p.contains(&s.sid)) {
+                continue;
+            }
             let Some(ecc) = s.ecc.or(self.ensemble.ecc) else { continue };
             let done = self.radiodns_done.get(&(eid, s.sid));
             let logos = !done.is_some_and(|t| t.elapsed() < Duration::from_secs(12 * 3600))

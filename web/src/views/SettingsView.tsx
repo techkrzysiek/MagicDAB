@@ -32,7 +32,7 @@ const TAB_OF: Record<string, Tab> = {
   device: 'receiver', ppm: 'receiver', lockChannel: 'receiver', lockService: 'receiver', followMap: 'receiver', channelMaps: 'receiver', etiDelayMs: 'receiver', listenerMultiplex: 'receiver', listenerMultiplexLimit: 'receiver', idleScan: 'receiver', maxServices: 'receiver', streams: 'receiver', backgroundPad: 'receiver', sensitiveDemod: 'receiver', usbReset: 'receiver', monitorAll: 'receiver', apiPublicRead: 'api', spi: 'receiver', opusBitrate: 'receiver',
   fmEnabled: 'fm', fmPort: 'fm', fmAudio: 'fm', fmAntennas: 'fm', linkingEnabled: 'fm', linkingMatchLevel: 'fm',
   tiiMode: 'tii', tiiLog: 'tii',
-  internet: 'internet', radioVis: 'internet', discordWebhooks: 'internet', chatEnabled: 'internet', noIndex: 'internet', updateUrl: 'internet', updateAuto: 'internet',
+  internet: 'internet', radioVis: 'internet', radiodnsPlayingOnly: 'internet', discordWebhooks: 'internet', chatEnabled: 'internet', noIndex: 'internet', updateUrl: 'internet', updateAuto: 'internet',
   publicServer: 'access', tunerLocked: 'access', tunePassword: 'access', allowedChannels: 'access', blockTor: 'access', blockedAsns: 'access', autoBanHours: 'access', trustLocalProxies: 'access', adminPassword: 'access', idleCheck: 'access',
   tunnel: 'tunnel',
 }
@@ -1137,6 +1137,7 @@ function Internet() {
   const s = useStore((st) => st.settings?.settings)
   const [internet, setInternet] = useField('internet', s?.internet ?? true)
   const [vis, setVis] = useField('radioVis', s?.radioVis ?? true)
+  const [playingOnly, setPlayingOnly] = useField('radiodnsPlayingOnly', !!s?.radiodnsPlayingOnly)
   // the server never sends the webhooks' addresses: only their places and languages
   // (none chosen: English, where a webhook was set before the choice)
   const saved: Webhook[] = (s?.discordWebhooks ?? EMPTY).map((w: { id: number; lang?: string | null }) => ({ id: w.id, url: '', lang: w.lang ?? 'en' }))
@@ -1152,6 +1153,9 @@ function Internet() {
       <Card title={t('set_card_online')}>
         <Row label={t('internet')} hint={t('set_internet_hint')}>
           <Toggle checked={internet} onChange={setInternet} />
+        </Row>
+        <Row label={t('set_radiodns_playing')} hint={t('set_radiodns_playing_hint')}>
+          <Toggle checked={playingOnly && internet} disabled={!internet} onChange={setPlayingOnly} />
         </Row>
         <Row label={t('radio_vis')}>
           <Toggle checked={vis && internet} disabled={!internet} onChange={setVis} />

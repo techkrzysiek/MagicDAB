@@ -1104,6 +1104,8 @@ export const ga = {
   set_tii_mode_hint: "Aimsíonn Íogair tarchuradóirí níos laige, tugann Iontaofa níos lú cinn bhréagacha.",
   set_card_online: "Sonraí ón idirlíon",
   set_internet_hint: "Lógónna agus cur síos ar na stáisiúin ó RadioDNS nuair nach bhfuil siad sa chraoladh.",
+  set_radiodns_playing: "RadioDNS don stáisiún atá ag seinm amháin",
+  set_radiodns_playing_hint: "Níos lú sonraí soghluaiste: faigheann na stáisiúin eile a gcuid féin nuair a sheinneann siad.",
   set_card_notify: "Fógraí athraithe",
   set_discord_hint: "Téann athruithe sna hilphléacsanna (stáisiúin nua agus imithe, ainmneacha, PTY) chuig Discord: suas le 4 webhook, m.sh. do chainéal féin agus ceann roinnte le daoine eile, gach ceann ina theanga féin.",
   add_webhook: "Cuir webhook leis",

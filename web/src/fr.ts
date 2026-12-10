@@ -1114,6 +1114,8 @@ export const fr = {
   set_tii_mode_hint: "Sensible trouve des émetteurs plus faibles, fiable donne moins de faux positifs.",
   set_card_online: "Données depuis Internet",
   set_internet_hint: "Logos et descriptions des stations depuis RadioDNS quand la diffusion n'en a pas.",
+  set_radiodns_playing: "RadioDNS seulement pour la station en cours",
+  set_radiodns_playing_hint: "Moins de données mobiles : les autres stations ont les leurs quand elles jouent.",
   set_card_notify: "Notifications de changements",
   set_discord_hint: "Les changements dans les multiplex (stations nouvelles et disparues, noms, PTY) sont envoyés sur Discord : jusqu'à 4 webhooks, p. ex. votre propre salon et un salon partagé avec d'autres, chacun dans sa langue.",
   add_webhook: "Ajouter un webhook",

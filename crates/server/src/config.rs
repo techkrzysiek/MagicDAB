@@ -167,6 +167,11 @@ pub struct Settings {
     pub internet: bool,
     /// Follow RadioVIS (slideshow over IP via RadioDNS) of the selected services.
     pub radio_vis: bool,
+    /// RadioDNS only for the stations listened to, not for every station of
+    /// the multiplex (mobile data): on in a new Android app (Settings::android);
+    /// off elsewhere and where settings of an older version lack it.
+    #[serde(default)]
+    pub radiodns_playing_only: bool,
     /// Decode DLS and slideshow of all services in the background.
     pub background_pad: bool,
     /// The more sensitive demodulation (magicdab_dab::ofdm::set_sensitive):
@@ -416,6 +421,7 @@ impl Default for Settings {
             spi: true,
             internet: true,
             radio_vis: true,
+            radiodns_playing_only: false,
             background_pad: true,
             sensitive_demod: false,
             usb_reset: true,
@@ -463,9 +469,17 @@ impl Settings {
     /// Scans while idle and the DLS and slides of every station (the whole
     /// multiplex decoded) cost battery, the chat has no one to talk to, DX
     /// recordings take the phone's storage (DxRecordConfig::default; all can
-    /// be switched on in the settings), there is no FM tuner.
+    /// be switched on in the settings), RadioDNS for every station of the
+    /// multiplex takes mobile data (the stations listened to only), there is
+    /// no FM tuner.
     fn android(s: Settings) -> Settings {
-        let mut s = Settings { idle_scan: IdleScan { enabled: false, ..s.idle_scan }, background_pad: false, mux_follow: true, ..s };
+        let mut s = Settings {
+            idle_scan: IdleScan { enabled: false, ..s.idle_scan },
+            background_pad: false,
+            radiodns_playing_only: true,
+            mux_follow: true,
+            ..s
+        };
         s.phone_only(true);
         s
     }
@@ -1082,6 +1096,14 @@ mod tests {
         // a new installation: off
         assert!(!Settings::default().fm.enabled);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn radiodns_of_the_station_playing_only_in_a_new_android_app() {
+        assert!(Settings::android(Settings::default()).radiodns_playing_only);
+        // settings of an older version lack the field: RadioDNS as before
+        let old: Settings = serde_json::from_str(r#"{"stationName": "Example"}"#).unwrap();
+        assert!(!old.radiodns_playing_only);
     }
 
     #[test]

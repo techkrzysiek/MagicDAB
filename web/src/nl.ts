@@ -1113,6 +1113,8 @@ export const nl = {
   set_tii_mode_hint: "Gevoelig vindt zwakkere zenders, betrouwbaar geeft minder valse.",
   set_card_online: "Gegevens van internet",
   set_internet_hint: "Logo's en beschrijvingen van de stations van RadioDNS als de uitzending ze niet heeft.",
+  set_radiodns_playing: "RadioDNS alleen voor de zender die speelt",
+  set_radiodns_playing_hint: "Minder mobiele data: de andere zenders krijgen de hunne als ze spelen.",
   set_card_notify: "Meldingen van wijzigingen",
   set_discord_hint: "Wijzigingen in de multiplexen (nieuwe en verdwenen stations, namen, PTY) gaan naar Discord: tot 4 webhooks, bijv. je eigen kanaal en een kanaal dat je met anderen deelt, elk in zijn eigen taal.",
   add_webhook: "Webhook toevoegen",

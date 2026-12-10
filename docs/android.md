@@ -240,7 +240,9 @@ All `cfg!(target_os = "android")` (Linux and Windows unchanged):
 - the tunnel runs frpc from the app (`MAGICDAB_FRPC`, see "Tunnel and GPS");
 - a phone with a battery (`Settings::android`): no idle scans, no background
   DLS/slides of every station (the data services, SPI and EPG, are decoded as
-  on a server: measured, about 4 % of a core and no difference in current);
+  on a server: measured, about 4 % of a core and no difference in current),
+  RadioDNS only for the station playing (mobile data); an app installed
+  before keeps its settings;
 - the FM tuner is never started (serial port and ALSA are not there for apps,
   `fmradio::AVAILABLE`), and the interface hides its settings;
 - the log also goes into `data/magicdab.log`;

@@ -1113,6 +1113,8 @@ export const sv = {
   set_tii_mode_hint: "Känslig hittar svagare sändare, pålitlig ger färre falska.",
   set_card_online: "Data från internet",
   set_internet_hint: "Logotyper och beskrivningar av stationerna från RadioDNS när sändningen inte har dem.",
+  set_radiodns_playing: "RadioDNS bara för stationen som spelas",
+  set_radiodns_playing_hint: "Mindre mobildata: de andra stationerna får sina när de spelas.",
   set_card_notify: "Aviseringar om ändringar",
   set_discord_hint: "Ändringar i multiplexerna (nya och försvunna stationer, namn, PTY) går till Discord: upp till 4 webhooks, t.ex. din egen kanal och en som delas med andra, var och en på sitt språk.",
   add_webhook: "Lägg till webhook",

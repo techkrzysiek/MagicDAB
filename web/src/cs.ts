@@ -1113,6 +1113,8 @@ export const cs = {
   set_tii_mode_hint: "Citlivý najde slabší vysílače, spolehlivý dá méně falešných.",
   set_card_online: "Data z internetu",
   set_internet_hint: "Loga a popisy stanic z RadioDNS, když je vysílání nemá.",
+  set_radiodns_playing: "RadioDNS jen pro hrající stanici",
+  set_radiodns_playing_hint: "Méně mobilních dat: ostatní stanice dostanou svá, až budou hrát.",
   set_card_notify: "Oznámení o změnách",
   set_discord_hint: "Změny v multiplexech (nové a zmizelé stanice, názvy, PTY) jdou na Discord: až 4 webhooky, např. váš vlastní kanál a jeden sdílený s ostatními, každý ve svém jazyce.",
   add_webhook: "Přidat webhook",

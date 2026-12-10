@@ -1113,6 +1113,8 @@ export const hr = {
   set_tii_mode_hint: "Osjetljiv nalazi slabije odašiljače, pouzdan daje manje lažnih.",
   set_card_online: "Podaci s interneta",
   set_internet_hint: "Logotipi i opisi postaja s RadioDNS-a kad ih emitiranje nema.",
+  set_radiodns_playing: "RadioDNS samo za postaju koja svira",
+  set_radiodns_playing_hint: "Manje mobilnih podataka: ostale postaje dobivaju svoje kad sviraju.",
   set_card_notify: "Obavijesti o promjenama",
   set_discord_hint: "Promjene u multipleksima (nove i nestale postaje, imena, PTY) idu na Discord: do 4 webhooka, npr. vaš vlastiti kanal i jedan zajednički s drugima, svaki na svom jeziku.",
   add_webhook: "Dodaj webhook",

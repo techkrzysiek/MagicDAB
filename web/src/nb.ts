@@ -1113,6 +1113,8 @@ export const nb = {
   set_tii_mode_hint: "Følsom finner svakere sendere, pålitelig gir færre falske.",
   set_card_online: "Data fra internett",
   set_internet_hint: "Logoer og beskrivelser av stasjonene fra RadioDNS når sendingen ikke har dem.",
+  set_radiodns_playing: "RadioDNS bare for stasjonen som spilles",
+  set_radiodns_playing_hint: "Mindre mobildata: de andre stasjonene får sine når de spilles.",
   set_card_notify: "Varsler om endringer",
   set_discord_hint: "Endringer i multipleksene (nye og forsvunne stasjoner, navn, PTY) går til Discord: opptil 4 webhooker, f.eks. din egen kanal og en som deles med andre, hver på sitt språk.",
   add_webhook: "Legg til webhook",

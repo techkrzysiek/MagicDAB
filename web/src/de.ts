@@ -1099,6 +1099,8 @@ export const de = {
   set_tii_mode_hint: "„Empfindlich“ erkennt schwächere Senderstandorte, „Zuverlässig“ liefert weniger Fehlmeldungen.",
   set_card_online: "Daten aus dem Internet",
   set_internet_hint: "Logos und Beschreibungen der Sender über RadioDNS, wenn sie nicht mit ausgestrahlt werden.",
+  set_radiodns_playing: "RadioDNS nur für den laufenden Sender",
+  set_radiodns_playing_hint: "Weniger mobile Daten: Die anderen Sender bekommen ihre, wenn sie laufen.",
   set_card_notify: "Änderungsbenachrichtigungen",
   set_discord_hint: "Änderungen in Multiplexen (neue und verschwundene Sender, Namen, PTY) gehen an Discord: bis zu 4 Webhooks, z. B. Ihr eigener Kanal und einer, den Sie mit anderen teilen, jeder in seiner Sprache.",
   add_webhook: "Webhook hinzufügen",

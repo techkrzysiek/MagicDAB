@@ -438,6 +438,10 @@ impl Radio {
         self.update_speaker();
         self.update_side_decoding();
         self.update_vis();
+        // (RadioDNS of the stations listened to only: a station chosen now gets its own)
+        if self.settings.radiodns_playing_only {
+            self.request_radiodns();
+        }
         // the spectrum view, also during a scan (it stayed still when opened
         // after the scan began); also while a DX recording keeps it: dxrec.rs
         let spectrum = self.hub.any(|c| c.subs.spectrum && c.on_main()) || self.dxrec_recording();
