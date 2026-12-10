@@ -977,7 +977,7 @@ pub fn spi_upload(spi: &SpiStore, s: &Snapshot) -> Option<SpiUpload> {
     let mut services = Vec::new();
     let mut files: Vec<LogoFile> = Vec::new();
     for (ecc, sid) in air_services(s) {
-        let sent = logos_to_send(spi, ecc, sid, &mut files);
+        let sent = logos_to_send(spi.spi_logos(ecc, sid), spi, &mut files);
         let text = spi.text(ecc, sid);
         let field = |f: fn(&crate::spi::ServiceText) -> &Option<String>, max: usize| {
             text.and_then(|t| f(t).as_deref()).map(|x| clip(x.trim(), max)).unwrap_or_default()
@@ -991,14 +991,15 @@ pub fn spi_upload(spi: &SpiStore, s: &Snapshot) -> Option<SpiUpload> {
             "mediumName": medium, "longName": long, "description": description, "logos": sent,
         }));
     }
-    // the multiplexes' own logos (SPI keeps them by EId)
+    // the multiplexes' own logos (SPI keeps them by EId, apart from the stations': an
+    // EId can be a station's SId, London S C225 = BBC Radio 5 Live)
     let mut ensembles = Vec::new();
     let mut seen = HashSet::new();
     for e in s.ensembles.iter().filter(|e| e.source == "air") {
         if !seen.insert((e.ecc, e.eid)) {
             continue;
         }
-        let sent = logos_to_send(spi, e.ecc, e.eid as u32, &mut files);
+        let sent = logos_to_send(spi.ensemble_logos(e.ecc, e.eid), spi, &mut files);
         if !sent.is_empty() {
             ensembles.push(json!({ "ecc": format!("{:02X}", e.ecc), "eid": format!("{:04X}", e.eid), "logos": sent }));
         }
@@ -1016,9 +1017,8 @@ pub fn spi_upload(spi: &SpiStore, s: &Snapshot) -> Option<SpiUpload> {
 /// to `files` for the map to ask for). With neither, the largest other one: some
 /// broadcasters send only a size of their own (e.g. 100x70), which some
 /// receivers show as well.
-fn logos_to_send(spi: &SpiStore, ecc: u8, id: u32, files: &mut Vec<LogoFile>) -> Vec<Value> {
-    let logos: Vec<&crate::spi::LogoVariant> =
-        spi.spi_logos(ecc, id).into_iter().filter(|v| v.mime == "image/png" || v.mime == "image/jpeg").collect();
+fn logos_to_send(logos: Vec<&crate::spi::LogoVariant>, spi: &SpiStore, files: &mut Vec<LogoFile>) -> Vec<Value> {
+    let logos: Vec<&crate::spi::LogoVariant> = logos.into_iter().filter(|v| v.mime == "image/png" || v.mime == "image/jpeg").collect();
     let square = logos
         .iter()
         .filter(|v| v.width == v.height && v.width >= 96)
@@ -1750,7 +1750,9 @@ mod tests {
         spi.add_logo(0x4A92, 0xE2, 128, 128, &png(128, 128, 5), "SPI", "e");
         spi.set_text(0xE2, 0x4A91, crate::spi::ServiceText { long_name: Some("Radio Alfa".into()), ..Default::default() });
         let station = |sid| Station { sid, ecc: 0xE2, label: "PR".into(), ..Default::default() };
-        spi.add_logo(0x4B6E, 0xE2, 128, 128, &png(128, 128, 6), "SPI", "f");
+        // the multiplex's own logo, and a station whose SId is its EId (issue #18)
+        spi.add_ensemble_logo(0x4B6E, 0xE2, 128, 128, &png(128, 128, 6), "f");
+        spi.add_logo(0x4B6E, 0xE2, 128, 128, &png(128, 128, 9), "SPI", "i");
         // a station with logos of its own sizes only: the largest
         spi.add_logo(0x4A93, 0xE2, 100, 70, &png(100, 70, 7), "SPI", "g");
         spi.add_logo(0x4A93, 0xE2, 64, 45, &png(64, 45, 8), "SPI", "h");
@@ -1782,11 +1784,14 @@ mod tests {
             svc[0]["logos"].as_array().unwrap().iter().map(|l| (l["width"].as_u64().unwrap(), l["height"].as_u64().unwrap())).collect();
         assert_eq!(sizes, [(128, 128), (320, 240)]);
         assert_eq!(u.files.len(), 4);
-        // the multiplex's own logo
+        // the multiplex's own logo, not the station's of the same number
         assert_eq!(
             (u.body["ensembles"][0]["eid"].as_str(), u.body["ensembles"][0]["logos"][0]["width"].as_u64()),
             (Some("4B6E"), Some(128))
         );
+        let sha = |d: &[u8]| Sha256::digest(d).iter().map(|b| format!("{b:02x}")).collect::<String>();
+        assert_eq!(u.body["ensembles"][0]["logos"].as_array().unwrap().len(), 1);
+        assert_eq!(u.body["ensembles"][0]["logos"][0]["sha256"].as_str(), Some(sha(&png(128, 128, 6)).as_str()));
         let named: Vec<&Value> =
             svc.iter().flat_map(|x| x["logos"].as_array().unwrap()).chain(u.body["ensembles"][0]["logos"].as_array().unwrap()).collect();
         assert!(u.files.iter().all(|f| f.sha256.len() == 64 && named.iter().any(|l| l["sha256"] == f.sha256)));

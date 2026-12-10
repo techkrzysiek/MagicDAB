@@ -728,7 +728,7 @@ function ServiceList() {
       <div className="sl-head">
         {ensemble.valid ? (
           <span className="sl-logo">
-            <Logo label={ensemble.label ?? ''} sid={ensemble.eid ?? 0} small />
+            <Logo label={ensemble.label ?? ''} sid={ensemble.eid ?? 0} ecc={ensemble.ecc} ensemble small />
             {/* (a multiplex from an ETI/EDI stream, not from the antenna: a network mark on its logo) */}
             {!!state?.channel && (state?.mappedChannels ?? EMPTY).includes(state.channel) && !(state?.recordedChannels ?? EMPTY).includes(state.channel) && (
               <Tip className="mux-net" text={t('mux_src_net_help')}>

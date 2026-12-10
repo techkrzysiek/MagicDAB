@@ -27,6 +27,14 @@ pub struct LogoVariant {
     /// MOT content name or URL.
     pub url: String,
     pub file: String,
+    /// A multiplex's own logo (its EId in `sid`), not a station's: an EId can
+    /// be the SId of a station (London S, C225, and BBC Radio 5 Live, issue #18).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ensemble: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -300,8 +308,9 @@ pub struct SpiStore {
     /// The broadcast logos as they came: (ECC, SId, size "600×600", hash of
     /// the picture), for the change log as well.
     pub logo_seen: Vec<(u8, u32, String, String)>,
-    /// Logo references from SI documents waiting for their MOT object.
-    pending: Vec<(u32, u8, LogoRef)>,
+    /// Logo references from SI documents waiting for their MOT object: (SId,
+    /// or EId of a multiplex's own logo, ECC, a multiplex's own, the logo).
+    pending: Vec<(u32, u8, bool, LogoRef)>,
     /// What is wrong with the SPI carousel of each multiplex (UEId): the
     /// SPI diagnostics of the interface.
     health: HashMap<u32, Health>,
@@ -467,6 +476,18 @@ impl SpiStore {
     /// Store a logo image (a picture by its bytes: PNG, JPEG, GIF, WebP,
     /// BMP); returns true when something changed.
     pub fn add_logo(&mut self, sid: u32, ecc: u8, width: u16, height: u16, data: &[u8], source: &str, url: &str) -> bool {
+        self.put_logo(sid, ecc, false, width, height, data, source, url)
+    }
+
+    /// Store a multiplex's own logo (SPI), apart from those of the stations
+    /// (the carousel does it in `on_object`; for the tests).
+    #[cfg(test)]
+    pub fn add_ensemble_logo(&mut self, eid: u16, ecc: u8, width: u16, height: u16, data: &[u8], url: &str) -> bool {
+        self.put_logo(eid as u32, ecc, true, width, height, data, "SPI", url)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn put_logo(&mut self, sid: u32, ecc: u8, ensemble: bool, width: u16, height: u16, data: &[u8], source: &str, url: &str) -> bool {
         if data.is_empty() || data.len() > 2_000_000 {
             return false;
         }
@@ -477,9 +498,9 @@ impl SpiStore {
             return false;
         }
         let (w, h) = image_size(data).unwrap_or((width, height));
-        let id = format!("{ecc:02x}{sid:04x}-{w}x{h}-{}", source.to_lowercase());
+        let id = format!("{}{ecc:02x}{sid:04x}-{w}x{h}-{}", if ensemble { "ens-" } else { "" }, source.to_lowercase());
         let file = format!("{id}.{}", ext_for(&mime));
-        if source == "SPI" {
+        if source == "SPI" && !ensemble {
             use sha2::Digest;
             let hash: String = sha2::Sha256::digest(data).iter().take(8).map(|b| format!("{b:02x}")).collect();
             self.logo_seen.push((ecc, sid, format!("{w}×{h}"), hash));
@@ -514,10 +535,12 @@ impl SpiStore {
             received: crate::servicelist::now(),
             url: url.to_string(),
             file,
+            ensemble,
         });
         self.index_changed();
         if source == "SPI" {
-            log::info!("SPI logo {ecc:02X}{sid:04X} {w}x{h} ({} bytes, {url})", data.len());
+            let of = if ensemble { "of the multiplex " } else { "" };
+            log::info!("SPI logo {of}{ecc:02X}{sid:04X} {w}x{h} ({} bytes, {url})", data.len());
         }
         true
     }
@@ -526,10 +549,10 @@ impl SpiStore {
     /// has now) are gone, also those still waiting for their picture.
     fn drop_unlisted_logos(&mut self, ecc: u8, sid: u32, listed: &[LogoRef]) -> bool {
         let has = |url: &str| listed.iter().any(|l| l.url == url);
-        self.pending.retain(|(ps, pe, pl)| *ps != sid || *pe != ecc || has(&pl.url));
+        self.pending.retain(|(ps, pe, pens, pl)| *pens || *ps != sid || *pe != ecc || has(&pl.url));
         let (gone, keep): (Vec<LogoVariant>, Vec<LogoVariant>) = std::mem::take(&mut self.index.logos)
             .into_iter()
-            .partition(|v| v.source == "SPI" && v.sid == sid && v.ecc == ecc && !has(&v.url));
+            .partition(|v| v.source == "SPI" && !v.ensemble && v.sid == sid && v.ecc == ecc && !has(&v.url));
         self.index.logos = keep;
         for v in &gone {
             let _ = std::fs::remove_file(self.dir.join(&v.file));
@@ -584,8 +607,8 @@ impl SpiStore {
                     // the multiplex's own logos, kept by its EId (the interface shows them by the ensemble)
                     for (ecc, eid, l) in spi::ensemble_logos(&doc) {
                         let id = eid as u32;
-                        if !self.pending.iter().any(|(ps, _, pl)| *ps == id && *pl == l) {
-                            self.pending.push((id, ecc, l));
+                        if !self.pending.iter().any(|(ps, _, pens, pl)| *pens && *ps == id && *pl == l) {
+                            self.pending.push((id, ecc, true, l));
                         }
                     }
                     for s in spi::services(&doc) {
@@ -609,8 +632,8 @@ impl SpiStore {
                             }
                             changed |= self.drop_unlisted_logos(ecc, sid, &s.logos);
                             for l in &s.logos {
-                                if !self.pending.iter().any(|(ps, _, pl)| *ps == sid && pl == l) {
-                                    self.pending.push((sid, ecc, l.clone()));
+                                if !self.pending.iter().any(|(ps, _, pens, pl)| !*pens && *ps == sid && pl == l) {
+                                    self.pending.push((sid, ecc, false, l.clone()));
                                 }
                             }
                         }
@@ -629,21 +652,21 @@ impl SpiStore {
         }
         // resolve logo references with received objects
         let mut resolved = Vec::new();
-        for (i, (sid, ecc, l)) in self.pending.iter().enumerate() {
+        for (i, (sid, ecc, ens, l)) in self.pending.iter().enumerate() {
             let name = l.url.trim_start_matches('/');
             let obj = self.objects.get(&l.url).or_else(|| self.objects.get(name));
-            if let Some((mime, data)) = obj {
-                resolved.push((i, *sid, *ecc, l.clone(), mime.clone(), data.clone()));
+            if let Some((_, data)) = obj {
+                resolved.push((i, *sid, *ecc, *ens, l.clone(), data.clone()));
             }
         }
-        for (_, sid, ecc, l, _, data) in resolved.iter() {
+        for (_, sid, ecc, ens, l, data) in resolved.iter() {
             let issues = logo_issues(l, data);
             if let Some(h) = self.health.get_mut(&ueid) {
                 for i in issues {
                     h.logos.note(i);
                 }
             }
-            changed |= self.add_logo(*sid, *ecc, l.width, l.height, data, "SPI", &l.url);
+            changed |= self.put_logo(*sid, *ecc, *ens, l.width, l.height, data, "SPI", &l.url);
         }
         let done: Vec<usize> = resolved.iter().map(|r| r.0).collect();
         let mut i = 0;
@@ -893,14 +916,21 @@ impl SpiStore {
         self.index
             .logos
             .iter()
-            .filter(|v| v.sid == sid && (v.ecc == ecc || v.ecc == 0 || ecc == 0) && v.width == v.height && is_picture_mime(&v.mime))
+            .filter(|v| {
+                v.sid == sid && !v.ensemble && (v.ecc == ecc || v.ecc == 0 || ecc == 0) && v.width == v.height && is_picture_mime(&v.mime)
+            })
             .max_by_key(|v| (v.width.min(600), v.source == "SPI"))
             .map(|v| (v.file.clone(), v.mime.clone()))
     }
 
     /// The logos of a service received over the air (SPI), for the server map.
     pub fn spi_logos(&self, ecc: u8, sid: u32) -> Vec<&LogoVariant> {
-        self.index.logos.iter().filter(|v| v.sid == sid && v.source == "SPI" && (v.ecc == ecc || v.ecc == 0)).collect()
+        self.index.logos.iter().filter(|v| v.sid == sid && !v.ensemble && v.source == "SPI" && (v.ecc == ecc || v.ecc == 0)).collect()
+    }
+
+    /// A multiplex's own logos (SPI), for the server map.
+    pub fn ensemble_logos(&self, ecc: u8, eid: u16) -> Vec<&LogoVariant> {
+        self.index.logos.iter().filter(|v| v.ensemble && v.sid == eid as u32 && (v.ecc == ecc || v.ecc == 0)).collect()
     }
 
     pub fn logo_path(&self, v: &LogoVariant) -> PathBuf {
@@ -934,7 +964,8 @@ impl SpiStore {
     pub fn list_json(&self, wanted: &std::collections::HashSet<u32>) -> Value {
         let mut by: HashMap<String, Vec<&LogoVariant>> = HashMap::new();
         for v in self.index.logos.iter().filter(|v| wanted.contains(&v.sid) || v.source == "SPI") {
-            by.entry(format!("{:X}", v.sid)).or_default().push(v);
+            // (a multiplex's own under "ens:" and its EId: never a station's)
+            by.entry(if v.ensemble { format!("ens:{:X}", v.sid) } else { format!("{:X}", v.sid) }).or_default().push(v);
         }
         for v in by.values_mut() {
             v.sort_by_key(|x| (x.width as u32) * (x.height as u32));
@@ -1036,6 +1067,28 @@ mod tests {
         ens.services.insert(0xE1D234FE, Service { components: vec![component(true)], ..service });
         s.note_component(&ens, 0xE1D234FE, 12);
         assert_eq!(issues(&s), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_multiplex_logo_is_not_the_logo_of_a_station_of_the_same_number() {
+        // London S (EId C225) and BBC Radio 5 Live (SId C225), both E1 (issue #18)
+        let dir = std::env::temp_dir().join(format!("magicdab-spi-ens-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = SpiStore::load(&dir);
+        let (station, mux) = (png(128, 128, 8, 2, 0), png(128, 128, 8, 3, 0));
+        assert!(s.add_logo(0xC225, 0xE1, 128, 128, &station, "SPI", "/5live128.png"));
+        assert!(s.add_ensemble_logo(0xC225, 0xE1, 128, 128, &mux, "/mux128.png"));
+        assert_eq!(s.index.logos.len(), 2);
+        assert_eq!(std::fs::read(s.file_path(&s.best_logo(0xC225, 0xE1).unwrap().0)).unwrap(), station);
+        assert_eq!(s.spi_logos(0xE1, 0xC225).len(), 1);
+        assert_eq!(std::fs::read(s.logo_path(s.ensemble_logos(0xE1, 0xC225)[0])).unwrap(), mux);
+        let list = s.list_json(&[0xC225].into_iter().collect());
+        assert_eq!((list["logos"]["C225"].as_array().unwrap().len(), list["logos"]["ens:C225"][0]["ensemble"].as_bool()), (1, Some(true)));
+        assert!(list["logos"]["C225"][0].get("ensemble").is_none());
+        // the station's SPI listing it no more leaves the multiplex's alone
+        assert!(s.drop_unlisted_logos(0xE1, 0xC225, &[]));
+        assert_eq!(s.index.logos.iter().map(|v| v.ensemble).collect::<Vec<_>>(), [true]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

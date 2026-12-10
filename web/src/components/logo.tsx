@@ -27,8 +27,8 @@ export function pickSlideLogo(variants: LogoVariant[] | undefined): LogoVariant 
   return largest.height >= 240 ? largest : undefined
 }
 
-export function useLogoUrl(sid: number | undefined, size: number, ecc?: number | null): string | null {
-  return useLogo(sid, ecc, (variants) => pickLogo(variants, size))
+export function useLogoUrl(sid: number | undefined, size: number, ecc?: number | null, ensemble?: boolean): string | null {
+  return useLogo(sid, ecc, (variants) => pickLogo(variants, size), ensemble)
 }
 
 export function useSlideLogoUrl(sid: number | undefined, ecc?: number | null): string | null {
@@ -42,17 +42,24 @@ function currentEcc(s: Store, sid: number | undefined): number | null {
 }
 
 /** The logos of a station. The same SId with another ECC is another station (another
- * country), so its logos are not this one's; logos without an ECC fit any. */
-export function useLogoVariants(sid: number | undefined, ecc?: number | null): LogoVariant[] | undefined {
-  const all = useStore((s) => (sid !== undefined ? s.logos[sid.toString(16).toUpperCase()] : undefined))
+ * country), so its logos are not this one's; logos without an ECC fit any. With
+ * `ensemble`, a multiplex's own logos by its EId: never a station's of the same
+ * number (London S C225 is BBC Radio 5 Live's SId, issue #18). */
+export function useLogoVariants(sid: number | undefined, ecc?: number | null, ensemble?: boolean): LogoVariant[] | undefined {
+  const all = useStore((s) => (sid !== undefined ? s.logos[(ensemble ? 'ens:' : '') + sid.toString(16).toUpperCase()] : undefined))
   const useRadioDns = useStore((s) => s.useRadioDns)
-  const own = useStore((s) => currentEcc(s, sid))
+  const own = useStore((s) => (ensemble ? (s.ensemble.ecc ?? null) : currentEcc(s, sid)))
   const want = ecc ?? own
   return all?.filter((v) => (useRadioDns || v.source !== 'RadioDNS') && (!want || !v.ecc || v.ecc === want))
 }
 
-function useLogo(sid: number | undefined, ecc: number | null | undefined, pick: (variants: LogoVariant[] | undefined) => LogoVariant | undefined): string | null {
-  const v = pick(useLogoVariants(sid, ecc))
+function useLogo(
+  sid: number | undefined,
+  ecc: number | null | undefined,
+  pick: (variants: LogoVariant[] | undefined) => LogoVariant | undefined,
+  ensemble?: boolean,
+): string | null {
+  const v = pick(useLogoVariants(sid, ecc, ensemble))
   const url = useStore((s) => (v ? s.logoUrls[v.id] : undefined))
   useEffect(() => {
     if (v && !url) requestLogo(v.id)

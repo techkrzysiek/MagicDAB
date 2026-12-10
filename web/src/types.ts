@@ -670,6 +670,8 @@ export interface LogoVariant {
   size: number
   received: number
   url: string
+  /** A multiplex's own logo (listed under "ens:" and its EId), not a station's. */
+  ensemble?: boolean
 }
 
 export interface ServiceText {

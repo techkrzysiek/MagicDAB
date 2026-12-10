@@ -48,6 +48,7 @@ export function Logo({
   ecc,
   small,
   plain,
+  ensemble,
   onClick,
 }: {
   label: string
@@ -55,9 +56,11 @@ export function Logo({
   ecc?: number | null
   small?: boolean
   plain?: boolean
+  /** `sid` is a multiplex's EId: its own logo only. */
+  ensemble?: boolean
   onClick?: () => void
 }) {
-  const logo = useLogoUrl(sid, small ? 36 : 40, ecc)
+  const logo = useLogoUrl(sid, small ? 36 : 40, ecc, ensemble)
   const url = plain ? undefined : logo
   return (
     <div
