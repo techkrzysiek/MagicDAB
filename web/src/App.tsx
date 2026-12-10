@@ -232,7 +232,8 @@ function NavRail() {
               <Power /> {t('quit_app')}
             </button>
           ) : admin ? (
-            <button onClick={() => { logout(); setMenu(false) }}>
+            // (the program's own window is the admin by its token: no logout there, see SettingsView)
+            !desktop && <button onClick={() => { logout(); setMenu(false) }}>
               <LogOut /> {t('logout')}
             </button>
           ) : (

@@ -1396,7 +1396,9 @@ export default function SettingsView() {
           {item('general')}
           {admin && <div className="settings-nav-group">{t('set_group_server')}</div>}
           {tabs.filter((x) => x !== 'general').map(item)}
-          {admin && !androidApp && (
+          {/* (not in the program's own window: it logs in with its token only on
+              connecting, so a logout there left it behind a password until a restart) */}
+          {admin && !androidApp && !desktop && (
             <button className="settings-nav-item logout" onClick={logout}>
               {t('logout')}
             </button>
