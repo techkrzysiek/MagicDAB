@@ -911,15 +911,15 @@ impl SpiStore {
         })
     }
 
-    /// Largest square logo of a service (file name, mime) for link previews.
+    /// Largest logo of a service (file name, mime) for link previews and the
+    /// car's lists: a square one first, else another (Polskie Radio sends only
+    /// 100x70 ones, which left its stations without a logo in the car).
     pub fn best_logo(&self, sid: u32, ecc: u8) -> Option<(String, String)> {
         self.index
             .logos
             .iter()
-            .filter(|v| {
-                v.sid == sid && !v.ensemble && (v.ecc == ecc || v.ecc == 0 || ecc == 0) && v.width == v.height && is_picture_mime(&v.mime)
-            })
-            .max_by_key(|v| (v.width.min(600), v.source == "SPI"))
+            .filter(|v| v.sid == sid && !v.ensemble && (v.ecc == ecc || v.ecc == 0 || ecc == 0) && is_picture_mime(&v.mime))
+            .max_by_key(|v| (v.width == v.height, v.width.min(600), v.source == "SPI"))
             .map(|v| (v.file.clone(), v.mime.clone()))
     }
 
@@ -1089,6 +1089,20 @@ mod tests {
         // the station's SPI listing it no more leaves the multiplex's alone
         assert!(s.drop_unlisted_logos(0xE1, 0xC225, &[]));
         assert_eq!(s.index.logos.iter().map(|v| v.ensemble).collect::<Vec<_>>(), [true]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_station_with_only_a_wide_logo_has_it_for_the_car() {
+        let dir = std::env::temp_dir().join(format!("magicdab-spi-wide-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = SpiStore::load(&dir);
+        assert!(s.add_logo(0x4321, 0xE1, 100, 70, &png(100, 70, 8, 2, 0), "SPI", "wide"));
+        let wide = s.best_logo(0x4321, 0xE1).expect("the wide one when there is no square one").0;
+        assert!(wide.contains("100x70"), "{wide}");
+        // a square one comes first
+        assert!(s.add_logo(0x4321, 0xE1, 32, 32, &png(32, 32, 8, 2, 0), "SPI", "square"));
+        assert!(s.best_logo(0x4321, 0xE1).unwrap().0.contains("32x32"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
