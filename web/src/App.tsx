@@ -185,7 +185,9 @@ function NavRail() {
               <SlidersHorizontal /> {t('nav_settings')}
             </button>
           </div>
-          {admin && <TunnelSwitch onSetup={() => go('settings')} />}
+          {/* (the phone serving others from the road only: a server reached through
+              its tunnel is cut off from its admin by one tap here) */}
+          {admin && androidApp && <TunnelSwitch onSetup={() => go('settings')} />}
           <button onClick={() => go('monitor')}>
             <AudioLines /> {t('nav_monitor')}
           </button>
@@ -669,7 +671,9 @@ function Notices() {
 function TunnelSwitch({ onSetup }: { onSetup: () => void }) {
   const t = useT()
   const tunnel = useStore((s) => s.settings?.settings?.tunnel)
-  const status = useStore((s) => s.tunnelStatus)
+  // (tunnelStatus comes only when the state changes: a page opened after the
+  // tunnel came up has the state from the settings, else "starting" forever)
+  const status = useStore((s) => s.tunnelStatus ?? s.settings?.tunnel)
   if (!tunnel) return null
   const ready = !!tunnel.subdomain && !!tunnel.host
   const on = !!tunnel.enabled
