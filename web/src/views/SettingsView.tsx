@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { Languages } from 'lucide-react'
+import { Info, X, Languages } from 'lucide-react'
 import { androidApp, closePrefs, desktop, desktopServerMode, installApk, toHost } from '../desktop'
 import { ApkProgress, useApkBusy } from '../components/ApkProgress'
 import { useStore, save, isLocal } from '../store'
 import type { ServerMapStatus, Lang } from '../store'
 import { useT, LANGUAGES } from '../i18n'
 import { ViewHeader } from '../components/common'
-import { importTxDb, login, logout, saveSettings, setBuffer as applyBuffer, setCodec, setNativeAudio } from '../actions'
+import { importTxDb, updateTxDb, login, logout, saveSettings, setBuffer as applyBuffer, setCodec, setNativeAudio } from '../actions'
 import { send } from '../ws'
 import { defaultBuffer } from '../audio/player'
 import { Card, Choice, Row, SaveBar, Toggle, fieldOk, rule, useDraft, useField } from '../components/SettingsKit'
@@ -1072,6 +1072,7 @@ function TiiSettings({ go }: { go: (tab: Tab) => void }) {
   const hello = useStore((st) => st.hello)
   const [mode, setMode] = useField('tiiMode', s?.tiiMode ?? 'sensitive')
   const [log, setLog] = useField('tiiLog', !!s?.tiiLog)
+  const [txdbInfoOpen, setTxdbInfoOpen] = useState(false)
   const loc = s?.location ?? hello?.location
   return (
     <>
@@ -1084,7 +1085,43 @@ function TiiSettings({ go }: { go: (tab: Tab) => void }) {
           )}
         </Row>
       </Card>
-      <Card title={t('set_card_txdb')} note={t('set_txdb_hint')}>
+      <Card
+        title={
+          <span className="txdb-title-wrap">
+            {t('set_card_txdb')}
+            <span className="txdb-info-anchor">
+              <button
+                type="button"
+                className="icon-btn txdb-info-button"
+                aria-label={t('txdb_info_open')}
+                aria-expanded={txdbInfoOpen}
+                aria-haspopup="dialog"
+                onClick={() => setTxdbInfoOpen((open) => !open)}
+              >
+                <Info size={16} />
+              </button>
+              {txdbInfoOpen && (
+                <div className="txdb-info-pop" role="dialog" aria-label={t('txdb_info_title')}>
+                  <button
+                    type="button"
+                    className="icon-btn txdb-info-close"
+                    onClick={() => setTxdbInfoOpen(false)}
+                    aria-label={t('txdb_info_close')}
+                  >
+                    <X size={16} />
+                  </button>
+                  <strong>{t('txdb_info_title')}</strong>
+                  <p>{t('txdb_info_text')}</p>
+                  <a href="https://www.dablist.org/" target="_blank" rel="noopener noreferrer">
+                    {t('txdb_info_link')}
+                  </a>
+                </div>
+              )}
+            </span>
+          </span>
+        }
+        note={t('set_txdb_hint')}
+      >
         <Row label={t('transmitters')}>
           <div className="set-inline">
             <span className="set-value">
@@ -1105,6 +1142,11 @@ function TiiSettings({ go }: { go: (tab: Tab) => void }) {
                   }}
                 />
               </label>
+            )}
+            {admin && (
+              <button className="btn" type="button" onClick={updateTxDb}>
+                {t('update_db_online')}
+              </button>
             )}
           </div>
         </Row>

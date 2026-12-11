@@ -496,6 +496,68 @@ impl Radio {
                     self.notice(client, "error", "txdb_invalid");
                 }
             }
+            "txdbUpdate" => {
+                if !self.hub.is_admin(client) {
+                    self.notice(client, "warning", "admin_required");
+                    return;
+                }
+                if self.txdb_download_busy {
+                    self.notice(client, "warning", "txdb_download_busy");
+                    return;
+                }
+                let Some(tx) = self.commands_tx.clone() else {
+                    self.notice(client, "error", "txdb_download_failed");
+                    return;
+                };
+
+                self.txdb_download_busy = true;
+                self.notice(client, "info", "txdb_download_started");
+
+                std::thread::spawn(move || {
+                    const URL: &str = "https://www.dablist.org/AbracaDABra/AbracaDABra_dabtx_data.php";
+
+                    let result = (|| -> Result<String, String> {
+                        let mut resp = ureq::get(URL)
+                            .header("User-Agent", "MagicDAB")
+                            .config()
+                            .timeout_global(Some(Duration::from_secs(30)))
+                            .build()
+                            .call()
+                            .map_err(|e| e.to_string())?;
+
+                        let data = resp.body_mut().with_config().limit(8 << 20).read_to_vec().map_err(|e| e.to_string())?;
+
+                        // dablist.org mixes UTF-8 with isolated Latin-1 bytes
+                        // in the direction column. Preserve valid UTF-8 and
+                        // decode only invalid bytes as Latin-1.
+                        let mut text = String::with_capacity(data.len());
+                        let mut offset = 0;
+                        while offset < data.len() {
+                            match std::str::from_utf8(&data[offset..]) {
+                                Ok(valid) => {
+                                    text.push_str(valid);
+                                    break;
+                                }
+                                Err(error) => {
+                                    let valid_len = error.valid_up_to();
+                                    let valid = std::str::from_utf8(&data[offset..offset + valid_len]).map_err(|e| e.to_string())?;
+                                    text.push_str(valid);
+
+                                    let bad_start = offset + valid_len;
+                                    let bad_len = error.error_len().unwrap_or(data.len() - bad_start);
+                                    for byte in &data[bad_start..bad_start + bad_len] {
+                                        text.push(char::from(*byte));
+                                    }
+                                    offset = bad_start + bad_len;
+                                }
+                            }
+                        }
+                        Ok(text)
+                    })();
+
+                    let _ = tx.send(Command::TxDbDownloaded { client, result });
+                });
+            }
             "settings" => {
                 if !self.hub.is_admin(client) {
                     self.notice(client, "warning", "admin_required");

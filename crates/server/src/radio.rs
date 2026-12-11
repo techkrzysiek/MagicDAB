@@ -100,6 +100,11 @@ pub enum Command {
     UpdateChecked(Result<Option<crate::update::Available>, String>),
     /// An update was installed (or failed).
     UpdateInstalled(Result<(), String>),
+    /// Result of downloading the online transmitter database.
+    TxDbDownloaded {
+        client: u64,
+        result: Result<String, String>,
+    },
     /// Audio of the FM tuner (48 kHz interleaved stereo).
     FmAudio(Vec<f32>),
     /// The Windows firewall exception asked for by a client (firewall.rs).
@@ -490,6 +495,7 @@ pub struct Radio {
     password_checks: Option<Sender<login::Check>>,
     /// Transmitter list arriving in parts (client, text so far).
     txdb_upload: Option<(u64, String)>,
+    txdb_download_busy: bool,
     tuned_at: Instant,
     last_observe: Instant,
     /// The switch of a reconfiguration announced in the FIC: its changes are
@@ -793,6 +799,7 @@ impl Radio {
             sessions,
             password_checks: None,
             txdb_upload: None,
+            txdb_download_busy: false,
             tuned_at: Instant::now(),
             last_observe: Instant::now(),
             reconfigured: None,
@@ -988,6 +995,44 @@ impl Radio {
                     }
                 }
                 self.broadcast_update();
+            }
+            Command::TxDbDownloaded { client, result } => {
+                self.txdb_download_busy = false;
+                match result {
+                    Ok(csv) => {
+                        let mut db = TxDb::default();
+                        let n = db.parse(&csv);
+
+                        if n == 0 {
+                            self.notice(client, "error", "txdb_invalid");
+                            return;
+                        }
+
+                        let path = TxDb::file(&self.data_dir);
+
+                        if let Err(e) = TxDb::save_atomic(&path, &csv) {
+                            log::warn!("transmitter database update could not be saved: {e}");
+                            self.notice(client, "error", "txdb_download_failed");
+                            return;
+                        }
+
+                        db.updated = Some(now());
+                        self.txdb = db;
+                        log::info!("transmitter database updated online: {n} entries");
+                        self.notice(client, "info", &format!("txdb_imported:{n}"));
+                        self.refresh_tii();
+                        self.broadcast_tii();
+
+                        for id in self.hub.ids() {
+                            let h = self.hello_json(id);
+                            self.hub.send(id, text(&h));
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("transmitter database download failed: {e}");
+                        self.notice(client, "error", "txdb_download_failed");
+                    }
+                }
             }
             Command::Password(checked) => self.on_password(checked),
             Command::Api(req, reply) => {

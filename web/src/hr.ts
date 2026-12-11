@@ -1226,4 +1226,11 @@ export const hr = {
   tii_show_plot: "Prikaži TII dijagram",
   svc_split_hint: "Povucite za promjenu širine, dvoklik je vraća",
   log_jump_end: "Idi na najnovije retke",
+  // TII transmitter database source information
+  txdb_info_open: 'Informacije o bazi odašiljača',
+  txdb_info_close: 'Zatvori',
+  txdb_info_title: 'Izvor podataka',
+  txdb_info_text: 'Baza odašiljača TII temelji se na podacima s DABLIST-a / FMLIST-a. Podaci se preuzimaju putem interneta i koriste za identifikaciju odašiljača u programu MagicDAB. Unosi mogu biti nepotpuni ili zastarjeli. Ne jamči se njihova točnost ni potpunost.',
+  txdb_info_link: 'Posjeti DABLIST',
+
 }
