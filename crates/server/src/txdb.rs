@@ -60,6 +60,18 @@ impl TxDb {
         dir.join("transmitters.csv")
     }
 
+    /// Save a transmitter CSV by replacing the old file atomically.
+    pub fn save_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
+        let tmp = path.with_extension("csv.tmp");
+        let result = std::fs::write(&tmp, contents).and_then(|_| std::fs::rename(&tmp, path));
+
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+
+        result
+    }
+
     pub fn load(dir: &Path) -> Self {
         let path = Self::file(dir);
         let mut db = TxDb::default();
@@ -202,6 +214,55 @@ pub fn distance_azimuth(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> (f64, f64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_dir() -> PathBuf {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("magicdab-txdb-test-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn atomic_save_replaces_the_existing_csv() {
+        let dir = test_dir();
+        let path = dir.join("transmitters.csv");
+
+        std::fs::write(&path, "old database").unwrap();
+        TxDb::save_atomic(&path, "new database").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new database");
+        assert!(!path.with_extension("csv.tmp").exists());
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_atomic_save_keeps_the_existing_csv() {
+        let dir = test_dir();
+        let path = dir.join("transmitters.csv");
+        let tmp = path.with_extension("csv.tmp");
+
+        std::fs::write(&path, "old database").unwrap();
+
+        // A directory at the temporary-file path forces the write to fail.
+        std::fs::create_dir(&tmp).unwrap();
+
+        assert!(TxDb::save_atomic(&path, "new database").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old database");
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn csv_without_numeric_tii_entries_is_rejected() {
+        let mut db = TxDb::default();
+
+        let csv = "id;country;channel;label;eid;tii;location;lat;lon;alt;height;pol;freq;power\n\
+                   1;CH;10A;Test;4405;none;Test location;47.4;7.7;0;0;V;209.936;1\n";
+
+        assert_eq!(db.parse(csv), 0);
+        assert_eq!(db.count, 0);
+    }
 
     #[test]
     fn a_multiplex_is_as_far_as_its_nearest_transmitter_heard_else_known() {

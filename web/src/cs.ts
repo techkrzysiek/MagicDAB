@@ -1226,4 +1226,11 @@ export const cs = {
   tii_show_plot: "Zobrazit diagram TII",
   svc_split_hint: "Tažením změníte šířku, dvojklik ji obnoví",
   log_jump_end: "Přejít na nejnovější řádky",
+  // TII transmitter database source information
+  txdb_info_open: 'Informace o databázi vysílačů',
+  txdb_info_close: 'Zavřít',
+  txdb_info_title: 'Zdroj dat',
+  txdb_info_text: 'Databáze vysílačů TII vychází z údajů DABLIST / FMLIST. Data se stahují online a používají se k identifikaci vysílačů v programu MagicDAB. Záznamy mohou být neúplné nebo zastaralé. Za jejich správnost a úplnost se neposkytuje žádná záruka.',
+  txdb_info_link: 'Navštívit DABLIST',
+
 }

@@ -1227,4 +1227,11 @@ export const fr = {
   tii_show_plot: "Afficher le diagramme TII",
   svc_split_hint: "Glisser pour changer la largeur, double-clic pour la rétablir",
   log_jump_end: "Aller aux lignes les plus récentes",
+  // TII transmitter database source information
+  txdb_info_open: 'Informations sur la base de données des émetteurs',
+  txdb_info_close: 'Fermer',
+  txdb_info_title: 'Source des données',
+  txdb_info_text: "La base de données des émetteurs TII repose sur les données de DABLIST / FMLIST. Ces données sont récupérées en ligne et utilisées pour identifier les émetteurs dans MagicDAB. Les entrées peuvent être incomplètes ou obsolètes. Aucune garantie n'est donnée quant à leur exactitude ou leur exhaustivité.",
+  txdb_info_link: 'Visiter DABLIST',
+
 }

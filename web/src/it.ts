@@ -1226,4 +1226,11 @@ export const it = {
   tii_show_plot: "Mostra il diagramma TII",
   svc_split_hint: "Trascina per cambiare la larghezza, doppio clic per ripristinarla",
   log_jump_end: "Vai alle righe più recenti",
+  // TII transmitter database source information
+  txdb_info_open: 'Informazioni sul database dei trasmettitori',
+  txdb_info_close: 'Chiudi',
+  txdb_info_title: 'Fonte dei dati',
+  txdb_info_text: 'Il database dei trasmettitori TII si basa sui dati di DABLIST / FMLIST. I dati vengono scaricati online e utilizzati per identificare i trasmettitori in MagicDAB. Le voci possono essere incomplete o non aggiornate. Non viene fornita alcuna garanzia di accuratezza o completezza.',
+  txdb_info_link: 'Visita DABLIST',
+
 }

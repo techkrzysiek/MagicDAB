@@ -7,7 +7,7 @@ import { useT } from '../i18n'
 import { saveSettings } from '../actions'
 
 /** A section of a settings tab. */
-export function Card({ title, badge, note, children }: { title: string; badge?: string; note?: ReactNode; children: ReactNode }) {
+export function Card({ title, badge, note, children }: { title: ReactNode; badge?: string; note?: ReactNode; children: ReactNode }) {
   return (
     <section className="set-card">
       <h3>
