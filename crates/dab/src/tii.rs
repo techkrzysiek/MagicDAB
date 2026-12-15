@@ -128,7 +128,14 @@ impl TiiDecoder {
             null_power: 0.0,
             frames: 0,
             settle: SETTLE_FRAMES,
-            integration: 16,
+            // 64 frames (~6.1 s) rather than 16: the noise median of the
+            // pair magnitudes falls with the square root of the frames, so
+            // weak TII codes that sit at the noise at 16 frames come out.
+            // Measured on 7B (hr Radio, tropo, 2026-12-15): 6-18 and 6-15
+            // never passed at 16 frames; with 64 frames and the thresholds
+            // below, 6-2 and 6-20 were found in a recording where 16 frames
+            // found nothing. (Results now come every 64 frames instead of 16.)
+            integration: 64,
             mode: TiiMode::Sensitive,
             last_pairs: vec![0.0; PAIRS],
         }
@@ -213,8 +220,16 @@ impl TiiDecoder {
         let mut sorted = mags.to_vec();
         sorted.sort_by(|a, b| a.total_cmp(b));
         let noise = sorted[PAIRS / 2].max(1e-12);
+        // Sensitive is the mode for weak DX: AbracaDABra's sensitive detector
+        // showed 6-18 and 6-20 at -8/-10 dB below 6-2; their fourth carrier
+        // sat at the noise median (about 1.5x) and never passed 4x. With 64
+        // frames, 2.0/1.3 found 6-2 and 6-20 in a 30 s recording (7B, about
+        // 0 dB SNR) where 16 frames / 4.0 found nothing; 6-18 and 6-15 were
+        // still not found in that weak recording. Lower (1.5/1.2) let noise
+        // codes through (45-2, 11-20, ...), so the sensitive threshold is
+        // 2.0; reliable (8.0/3.0) is unchanged.
         let (min_ratio, min_gap) = match self.mode {
-            TiiMode::Sensitive => (4.0, 1.8),
+            TiiMode::Sensitive => (2.0, 1.3),
             TiiMode::Reliable => (8.0, 3.0),
         };
         let mut found = Vec::new();
@@ -383,11 +398,32 @@ mod tests {
     /// Both ways of giving the second carrier of a pair its phase are found.
     #[test]
     fn a_code_with_either_phase_of_the_second_carrier() {
+        let integration = TiiDecoder::new().integration;
         for own in [false, true] {
-            let codes = code_frames(37, 6, 1.5, own, 16).expect("a result");
+            let codes = code_frames(37, 6, 1.5, own, integration).expect("a result");
             assert_eq!(codes.len(), 1, "own {own}: {codes:?}");
             assert_eq!((codes[0].main, codes[0].sub), (37, 6), "own {own}");
         }
+    }
+
+    /// A weak code over the noise is found in the sensitive mode: the
+    /// measurement of 7B (2026-12-15) showed these at about the level of the
+    /// noise median with 16 frames. 64 frames and the 2.0/1.3 thresholds
+    /// find the code that the old 16 frames / 4.0 missed.
+    #[test]
+    fn a_weak_code_is_found_with_the_sensitive_thresholds() {
+        let integration = TiiDecoder::new().integration;
+        let codes = code_frames(37, 6, 0.2, false, integration).expect("a result");
+        assert!(codes.iter().any(|c| c.main == 37 && c.sub == 6), "{codes:?}");
+    }
+
+    /// Noise alone (no transmitter) gives no code in the sensitive mode;
+    /// this guards the lower threshold against codes made of noise.
+    #[test]
+    fn noise_only_gives_no_code_in_sensitive_mode() {
+        let integration = TiiDecoder::new().integration;
+        let codes = code_frames(0, 0, 0.0, false, integration).expect("a result");
+        assert!(codes.is_empty(), "{codes:?}");
     }
 
     /// A strong code with a carrier faded and a weak carrier of another
