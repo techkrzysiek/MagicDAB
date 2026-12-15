@@ -363,7 +363,14 @@ impl TiiDecoder {
         }
         let mut found = Vec::new();
         for comb in 0..24usize {
-            if by_comb[comb].is_empty() {
+            // With more than one main for a comb the matched sum cannot tell
+            // them apart: a partial overlap of a strong pattern (3 of its 4
+            // carriers) scores high too. On 5C (DR Deutschland, 188 codes
+            // over 24 combs) this let codes from Schleswig, Bavaria and
+            // Austria through beside the local Lingen ones. Only a comb the
+            // list pins to one main uses the prior; the normal top-4
+            // detection stays for the others.
+            if by_comb[comb].len() != 1 {
                 continue;
             }
             let v: Vec<f32> = (0..8).map(|b| mags[comb + 24 * b]).collect();
@@ -593,6 +600,24 @@ mod tests {
         let (codes, _) = code_frames_with(dec, 0, 0, 0.0, false, integration);
         let codes = codes.expect("a result");
         assert!(codes.is_empty(), "{codes:?}");
+    }
+
+    /// Two mains for one comb: the matched prior does not guess between them
+    /// (a partial overlap of a strong pattern would pass easily); only a comb
+    /// the list pins to one main uses the prior.
+    #[test]
+    fn the_transmitter_list_prior_needs_one_main_per_comb() {
+        let integration = TiiDecoder::new().integration;
+        let mut dec = TiiDecoder::new();
+        dec.set_allowed(vec![(37, 6), (35, 6)]);
+        let (codes, _) = code_frames_with(dec, 37, 6, 0.05, false, integration);
+        let codes = codes.expect("a result");
+        assert!(codes.iter().all(|c| !(c.main == 37 && c.sub == 6)), "{codes:?}");
+        let mut dec = TiiDecoder::new();
+        dec.set_allowed(vec![(37, 6)]);
+        let (codes, _) = code_frames_with(dec, 37, 6, 0.05, false, integration);
+        let codes = codes.expect("a result");
+        assert!(codes.iter().any(|c| c.main == 37 && c.sub == 6), "{codes:?}");
     }
 
     /// A strong code with a carrier faded and a weak carrier of another
