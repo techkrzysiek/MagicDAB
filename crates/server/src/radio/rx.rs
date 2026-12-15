@@ -12,6 +12,7 @@ impl Radio {
         match ev {
             RxEvent::Retuned => {
                 self.awaiting_retune = false;
+                self.rx.send(RxCommand::TiiAllowed(Vec::new()));
             }
             RxEvent::Journaline { sid, scids, objects, removed } => {
                 let kept = self.journaline.entry((sid, scids)).or_default();
@@ -80,6 +81,7 @@ impl Radio {
                 if self.awaiting_retune {
                     return;
                 }
+                let (ev_eid, ev_ecc) = (e.eid, e.ecc);
                 let identified = self.ensemble.eid.is_none() && e.eid.is_some();
                 // another multiplex on the same channel without a retune (an ETI/EDI
                 // stream that now carries another one): what the stations of the old
@@ -134,6 +136,10 @@ impl Radio {
                     self.list_dirty = Some((self.list_dirty.map_or(now, |d| d.0), now));
                     if self.ensemble.ecc.is_some() {
                         self.request_radiodns();
+                    }
+                    if let Some(eid) = ev_eid {
+                        let codes = self.txdb.codes_for(eid, ev_ecc, self.frequency);
+                        self.rx.send(RxCommand::TiiAllowed(codes));
                     }
                 }
             }

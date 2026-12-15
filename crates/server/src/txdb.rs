@@ -157,6 +157,27 @@ impl TxDb {
         self.by_key.iter().filter(|((e, _, _), _)| *e == eid).flat_map(|(_, v)| v.iter()).collect()
     }
 
+    /// The (main, sub) TII codes the list has for the ensemble on `freq_khz`
+    /// in the region of `ecc`: the codes the weak-code prior may try. Empty:
+    /// the list does not know this ensemble.
+    pub fn codes_for(&self, eid: u16, ecc: Option<u8>, freq_khz: u32) -> Vec<(u8, u8)> {
+        let mut v: Vec<(u8, u8)> = self
+            .by_key
+            .iter()
+            .filter(|((e, _, _), list)| {
+                *e == eid
+                    && list.iter().any(|t| {
+                        (freq_khz == 0 || t.frequency == 0 || t.frequency.abs_diff(freq_khz) <= 8)
+                            && ecc.map_or(true, |e| t.ecc == 0 || t.ecc == e)
+                    })
+            })
+            .map(|((_, main, sub), _)| (*main, *sub))
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
     /// How far (km) from `lat`, `lon` the ensemble on `freq_khz` comes: its
     /// nearest transmitter heard (`heard`: TII codes), else its nearest one
     /// known on that frequency (every one is at least that far); with the
@@ -179,7 +200,7 @@ impl TxDb {
         tx.or_else(|| {
             self.ensemble(eid)
                 .into_iter()
-                .filter(|t| t.frequency.abs_diff(freq_khz) <= 50 && ecc.is_none_or(|e| t.ecc == 0 || t.ecc == e))
+                .filter(|t| t.frequency.abs_diff(freq_khz) <= 50 && ecc.map_or(true, |e| t.ecc == 0 || t.ecc == e))
                 .map(|t| (km(t), None))
                 .min_by(nearest)
         })
@@ -219,6 +240,21 @@ mod tests {
         assert_eq!(at(&[], 215072), Some((0.0, None)));
         assert_eq!(at(&[], 174928).map(|x| x.0), Some(11.0));
         assert_eq!(at(&[], 227360), None);
+    }
+
+    /// The prior's list: the codes of this ensemble on its frequency (kHz).
+    #[test]
+    fn the_codes_of_an_ensemble_on_its_frequency() {
+        let mut db = TxDb::default();
+        db.parse(
+            "id;country;channel;label;eid;tii;location;lat;lon;alt;height;pol;freq;power\n\
+             1;DE;7B;hr;107A;602;A;50.0;9.0;0;0;H;190.640;10\n\
+             2;DE;7B;hr;107A;620;B;50.5;9.5;0;0;H;190.640;10\n\
+             3;DE;9A;other;107A;602;C;50.0;9.0;0;0;H;215.072;10\n",
+        );
+        assert_eq!(db.codes_for(0x107A, Some(0xE0), 190640), vec![(6, 2), (6, 20)]);
+        assert_eq!(db.codes_for(0x107A, Some(0xE0), 215072), vec![(6, 2)]);
+        assert!(db.codes_for(0x107A, Some(0xE0), 190000).is_empty());
     }
 
     /// One code on one frequency in two regions (a national network): the

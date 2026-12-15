@@ -485,6 +485,10 @@ impl Radio {
                     db.updated = Some(now());
                     self.txdb = db;
                     log::info!("transmitter database imported: {n} entries");
+                    if let Some(eid) = self.ensemble.eid {
+                        let codes = self.txdb.codes_for(eid, self.ensemble.ecc, self.frequency);
+                        self.rx.send(RxCommand::TiiAllowed(codes));
+                    }
                     self.notice(client, "info", &format!("txdb_imported:{n}"));
                     self.refresh_tii();
                     self.broadcast_tii();

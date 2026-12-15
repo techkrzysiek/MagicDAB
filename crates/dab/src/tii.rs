@@ -16,6 +16,7 @@
 use crate::consts::{prs_phase_quadrant, T_U};
 use num_complex::Complex32;
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 
 pub const PAIRS: usize = 192;
 
@@ -96,9 +97,25 @@ pub struct TiiDecoder {
     /// Frames still to leave out (`SETTLE_FRAMES` after a restart).
     settle: usize,
     pub integration: usize,
+    /// Frames between results (the window slides after it is full).
+    pub step: usize,
+    since_result: usize,
+    /// Per-frame contributions of the current window (for the sliding sum).
+    history: VecDeque<FrameAcc>,
+    /// The TII codes the transmitter list has for the ensemble tuned now
+    /// ((main, sub)); empty: no list. The prior detection uses them.
+    allowed: Vec<(u8, u8)>,
     pub mode: TiiMode,
     /// Last integrated pair magnitudes (192 values), for the spectrum plot.
     pub last_pairs: Vec<f32>,
+}
+
+/// The pair products and powers of one null symbol, kept for the sliding window.
+struct FrameAcc {
+    acc: Vec<Complex32>,
+    acc_own: Vec<Complex32>,
+    pair_power: Vec<f32>,
+    null_power: f32,
 }
 
 impl Default for TiiDecoder {
@@ -128,14 +145,17 @@ impl TiiDecoder {
             null_power: 0.0,
             frames: 0,
             settle: SETTLE_FRAMES,
-            // 64 frames (~6.1 s) rather than 16: the noise median of the
-            // pair magnitudes falls with the square root of the frames, so
-            // weak TII codes that sit at the noise at 16 frames come out.
-            // Measured on 7B (hr Radio, tropo, 2026-12-15): 6-18 and 6-15
-            // never passed at 16 frames; with 64 frames and the thresholds
-            // below, 6-2 and 6-20 were found in a recording where 16 frames
-            // found nothing. (Results now come every 64 frames instead of 16.)
-            integration: 64,
+            // 256 frames (~24.6 s) of history, a result every 64 frames: the
+            // first at 64 frames (as before), then at 128, 192 and full at
+            // 256; after that the window slides every 64 frames. The noise
+            // median falls with the square root of the window, so weak TII
+            // codes that sit at the noise at 64 frames come out (measured on
+            // 7B: 6-2 2/8 with 64 non-overlapping, 6/8 with the sliding 256).
+            integration: 256,
+            step: 64,
+            since_result: 0,
+            history: VecDeque::with_capacity(256),
+            allowed: Vec::new(),
             mode: TiiMode::Sensitive,
             last_pairs: vec![0.0; PAIRS],
         }
@@ -147,6 +167,15 @@ impl TiiDecoder {
         self.pair_power.iter_mut().for_each(|p| *p = 0.0);
         self.null_power = 0.0;
         self.frames = 0;
+        self.since_result = 0;
+        self.history.clear();
+    }
+
+    /// The TII codes of the tuned ensemble from the transmitter list.
+    /// The sensitive mode adds a matched detection over their patterns; the
+    /// normal top-4 detection stays for codes the list does not know.
+    pub fn set_allowed(&mut self, codes: Vec<(u8, u8)>) {
+        self.allowed = codes;
     }
 
     /// Another signal (a retune, synchronisation regained): the frames of the
@@ -164,10 +193,19 @@ impl TiiDecoder {
             return None;
         }
         const STARTS: [usize; 4] = [T_U - 768, T_U - 384, 1, 385];
+        let mut frame = FrameAcc {
+            acc: vec![Complex32::new(0.0, 0.0); 4 * PAIRS],
+            acc_own: vec![Complex32::new(0.0, 0.0); 4 * PAIRS],
+            pair_power: vec![0.0f32; PAIRS],
+            null_power: 0.0,
+        };
         for (j, &k) in STARTS.iter().enumerate() {
             for i in 0..PAIRS {
                 let (a, b) = (null_fft[k + 2 * i], null_fft[k + 2 * i + 1]);
                 let p = a * b.conj();
+                frame.acc[j * PAIRS + i] = p;
+                frame.acc_own[j * PAIRS + i] = p * self.turn[j * PAIRS + i];
+                frame.pair_power[i] += (a.norm_sqr() + b.norm_sqr()) as f32;
                 self.acc[j * PAIRS + i] += p;
                 self.acc_own[j * PAIRS + i] += p * self.turn[j * PAIRS + i];
                 self.pair_power[i] += (a.norm_sqr() + b.norm_sqr()) as f64;
@@ -175,11 +213,27 @@ impl TiiDecoder {
         }
         // (the four blocks are the 1536 active carriers)
         let pw: f64 = STARTS.iter().flat_map(|&k| null_fft[k..k + 384].iter()).map(|c| c.norm_sqr() as f64).sum();
+        frame.null_power = (pw / (4.0 * 384.0)) as f32;
         self.null_power += pw / (4.0 * 384.0);
-        self.frames += 1;
-        if self.frames < self.integration {
+        self.history.push_back(frame);
+        if self.history.len() > self.integration {
+            if let Some(old) = self.history.pop_front() {
+                for j in 0..4 * PAIRS {
+                    self.acc[j] -= old.acc[j];
+                    self.acc_own[j] -= old.acc_own[j];
+                }
+                for i in 0..PAIRS {
+                    self.pair_power[i] -= old.pair_power[i] as f64;
+                }
+                self.null_power -= old.null_power as f64;
+            }
+        }
+        self.frames = self.history.len();
+        self.since_result += 1;
+        if self.since_result < self.step || self.frames < self.step.min(self.integration) {
             return None;
         }
+        self.since_result = 0;
         // magnitude rather than the real part: the absolute phase of a pair depends
         // on the FFT window position inside the null symbol
         let summed =
@@ -192,7 +246,6 @@ impl TiiDecoder {
         let n = (8 * self.frames) as f64;
         let carriers: Vec<f32> = self.pair_power.iter().map(|p| (p / n) as f32).collect();
         let null_mean = (self.null_power / self.frames as f64) as f32;
-        self.reset();
         // (a comb gives one code: the stronger of the two ways)
         let mut codes = self.detect(&mags, &blocks);
         for c in self.detect(&mags_own, &blocks_own) {
@@ -220,14 +273,33 @@ impl TiiDecoder {
         let mut sorted = mags.to_vec();
         sorted.sort_by(|a, b| a.total_cmp(b));
         let noise = sorted[PAIRS / 2].max(1e-12);
-        // Sensitive is the mode for weak DX: AbracaDABra's sensitive detector
-        // showed 6-18 and 6-20 at -8/-10 dB below 6-2; their fourth carrier
-        // sat at the noise median (about 1.5x) and never passed 4x. With 64
-        // frames, 2.0/1.3 found 6-2 and 6-20 in a 30 s recording (7B, about
-        // 0 dB SNR) where 16 frames / 4.0 found nothing; 6-18 and 6-15 were
-        // still not found in that weak recording. Lower (1.5/1.2) let noise
-        // codes through (45-2, 11-20, ...), so the sensitive threshold is
-        // 2.0; reliable (8.0/3.0) is unchanged.
+        let mut found = self.detect_normal(mags, blocks, noise);
+        if self.mode == TiiMode::Sensitive && !self.allowed.is_empty() {
+            // A comb the list knows: a top-4 code with another main is the
+            // pattern flipped by a weak carrier (or a neighbour's code) and
+            // goes; the matched pattern below takes its place.
+            found
+                .retain(|c| !self.allowed.iter().any(|&(_, s)| s == c.sub) || self.allowed.iter().any(|&(m, s)| m == c.main && s == c.sub));
+            for p in self.detect_prior(mags, blocks, noise) {
+                match found.iter_mut().find(|x| x.sub == p.sub) {
+                    Some(x) if x.strength >= p.strength => {}
+                    Some(x) => *x = p,
+                    None => found.push(p),
+                }
+            }
+        }
+        if let Some(max) = found.iter().map(|c| c.strength).reduce(f32::max) {
+            for c in found.iter_mut() {
+                c.level_db = 10.0 * (c.strength / max).log10();
+            }
+        }
+        found.sort_by(|a, b| b.strength.total_cmp(&a.strength));
+        found
+    }
+
+    /// Top-4 of the 8 carriers of a comb: the normal detector for strong
+    /// codes and for transmitters the list does not know.
+    fn detect_normal(&self, mags: &[f32], blocks: &[f32], noise: f32) -> Vec<TiiCode> {
         let (min_ratio, min_gap) = match self.mode {
             TiiMode::Sensitive => (2.0, 1.3),
             TiiMode::Reliable => (8.0, 3.0),
@@ -271,12 +343,71 @@ impl TiiDecoder {
                 });
             }
         }
-        if let Some(max) = found.iter().map(|c| c.strength).reduce(f32::max) {
-            for c in found.iter_mut() {
-                c.level_db = 10.0 * (c.strength / max).log10();
+        found
+    }
+
+    /// The transmitter list's prior (sensitive mode): for each comb the list
+    /// knows, the four carriers of the known pattern are summed (a matched
+    /// filter) instead of taking the top 4 of the 8. One carrier below the
+    /// noise does not flip the main then. Measured on 7B (hr Radio, tropo,
+    /// 2026-12-15): at 1.8x the noise median this found 6-7 (Schluechtern),
+    /// 6-18 and 6-23 that the top-4 detector missed; 1.4x also found a dozen
+    /// marginal codes (own SNR null or -20 dB), so 1.8x is the threshold.
+    fn detect_prior(&self, mags: &[f32], blocks: &[f32], noise: f32) -> Vec<TiiCode> {
+        const PRIOR_RATIO: f32 = 1.8;
+        let mut by_comb: Vec<Vec<u8>> = vec![Vec::new(); 24];
+        for &(main, sub) in &self.allowed {
+            if main < 70 && (sub as usize) < 24 {
+                by_comb[sub as usize].push(main);
             }
         }
-        found.sort_by(|a, b| b.strength.total_cmp(&a.strength));
+        let mut found = Vec::new();
+        for comb in 0..24usize {
+            if by_comb[comb].is_empty() {
+                continue;
+            }
+            let v: Vec<f32> = (0..8).map(|b| mags[comb + 24 * b]).collect();
+            let mut best: Option<(u8, f32, [usize; 4])> = None;
+            for &main in &by_comb[comb] {
+                let pat = tii_pattern(main);
+                let mut cs = [0usize; 4];
+                let mut n = 0;
+                for b in 0..8 {
+                    if pat & (0x80 >> b) != 0 && n < 4 {
+                        cs[n] = b;
+                        n += 1;
+                    }
+                }
+                if n != 4 {
+                    continue;
+                }
+                let strength: f32 = cs.iter().map(|&b| v[b]).sum::<f32>() / 4.0;
+                if strength >= PRIOR_RATIO * noise && best.map_or(true, |(_, m, _)| strength > m) {
+                    best = Some((main, strength, cs));
+                }
+            }
+            let Some((main, strength, cs)) = best else { continue };
+            let shares: Vec<(usize, f32)> = cs
+                .iter()
+                .map(|&b| {
+                    let m = [0, 1, 2, 3].map(|j| blocks[j * PAIRS + comb + 24 * b]);
+                    let (j, top) = m.iter().enumerate().fold((0, 0.0f32), |a, (j, &x)| if x > a.1 { (j, x) } else { a });
+                    (j, top / m.iter().sum::<f32>().max(1e-12))
+                })
+                .collect();
+            let apart = shares.iter().any(|a| a.1 > ONE_BLOCK && shares.iter().any(|b| b.1 > ONE_BLOCK && b.0 != a.0));
+            if apart || shares.iter().any(|s| s.1 > SPUR) {
+                continue;
+            }
+            found.push(TiiCode {
+                main,
+                sub: comb as u8,
+                level_db: 0.0,
+                strength,
+                margin_db: 10.0 * (strength / noise).log10(),
+                snr_db: None,
+            });
+        }
         found
     }
 }
@@ -343,7 +474,7 @@ mod tests {
     }
 
     /// After a restart the first frames are left out: a result only after
-    /// the settling and a whole integration period.
+    /// the settling and the first step of the sliding window.
     #[test]
     fn frames_after_a_restart_left_out() {
         let fft = vec![Complex32::new(1.0, 0.0); T_U];
@@ -352,7 +483,7 @@ mod tests {
             dec.push(&fft);
         }
         dec.restart();
-        for i in 0..SETTLE_FRAMES + dec.integration - 1 {
+        for i in 0..SETTLE_FRAMES + dec.step - 1 {
             assert!(dec.push(&fft).is_none(), "a result at frame {i}");
         }
         assert!(dec.push(&fft).is_some());
@@ -362,13 +493,23 @@ mod tests {
     /// the second carrier with the phase reference phase of its own carrier,
     /// else with that of the first; a phase of the frame and a delay over all.
     fn code_frames(main: u8, sub: usize, power: f32, own: bool, frames: usize) -> Option<Vec<TiiCode>> {
+        code_frames_with(TiiDecoder::new(), main, sub, power, own, frames).0
+    }
+
+    fn code_frames_with(
+        mut dec: TiiDecoder,
+        main: u8,
+        sub: usize,
+        power: f32,
+        own: bool,
+        frames: usize,
+    ) -> (Option<Vec<TiiCode>>, TiiDecoder) {
         let mut seed = 0x9e37_79b9u64;
         let mut uniform = move || {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             ((seed >> 11) as f64 / (1u64 << 53) as f64).max(1e-12)
         };
         let tau = std::f32::consts::TAU;
-        let mut dec = TiiDecoder::new();
         let mut codes = None;
         for _ in 0..SETTLE_FRAMES + frames {
             let mut fft = vec![Complex32::new(0.0, 0.0); T_U];
@@ -392,7 +533,7 @@ mod tests {
             }
             codes = dec.push(&fft).or(codes);
         }
-        codes
+        (codes, dec)
     }
 
     /// Both ways of giving the second carrier of a pair its phase are found.
@@ -423,6 +564,34 @@ mod tests {
     fn noise_only_gives_no_code_in_sensitive_mode() {
         let integration = TiiDecoder::new().integration;
         let codes = code_frames(0, 0, 0.0, false, integration).expect("a result");
+        assert!(codes.is_empty(), "{codes:?}");
+    }
+
+    /// A code the transmitter list knows, at a level where the top-4 pattern
+    /// is flipped by the noise: the matched prior finds it in its pattern.
+    #[test]
+    fn the_transmitter_list_finds_a_weak_code_the_top_four_misses() {
+        let integration = TiiDecoder::new().integration;
+        let mut dec = TiiDecoder::new();
+        dec.set_allowed(vec![(37, 6)]);
+        let (codes, _) = code_frames_with(dec, 37, 6, 0.05, false, integration);
+        let codes = codes.expect("a result");
+        assert!(codes.iter().any(|c| c.main == 37 && c.sub == 6), "{codes:?}");
+        // the same signal without the list: the top-4 detector does not find it
+        let codes = code_frames(37, 6, 0.05, false, integration).expect("a result");
+        assert!(codes.iter().all(|c| !(c.main == 37 && c.sub == 6)), "{codes:?}");
+    }
+
+    /// Noise only, with the 26 codes of an ensemble in the list: no code.
+    #[test]
+    fn the_transmitter_list_gives_no_code_for_noise() {
+        let integration = TiiDecoder::new().integration;
+        let mut dec = TiiDecoder::new();
+        let mut allowed: Vec<(u8, u8)> = (0..24).map(|s| (6, s)).collect();
+        allowed.extend([(60, 1), (60, 2)]);
+        dec.set_allowed(allowed);
+        let (codes, _) = code_frames_with(dec, 0, 0, 0.0, false, integration);
+        let codes = codes.expect("a result");
         assert!(codes.is_empty(), "{codes:?}");
     }
 

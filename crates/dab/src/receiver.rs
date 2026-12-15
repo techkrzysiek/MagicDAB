@@ -308,6 +308,9 @@ pub enum RxCommand {
     Spectrum(bool),
     TiiMode(TiiMode),
     TiiIntegration(usize),
+    /// The TII codes of the tuned ensemble from the transmitter list: the
+    /// sensitive mode also tries their patterns (weak-code prior).
+    TiiAllowed(Vec<(u8, u8)>),
     /// Decode SPI data services of the ensemble automatically.
     DataServices(bool),
     /// Emit the original encoded audio of a service (recording).
@@ -1013,7 +1016,8 @@ impl Core {
                     self.spectrum_flag.store(on, Ordering::Relaxed);
                 }
                 RxCommand::TiiMode(m) => self.tii.mode = m,
-                RxCommand::TiiIntegration(n) => self.tii.integration = n.clamp(2, 128),
+                RxCommand::TiiIntegration(n) => self.tii.integration = n.clamp(2, 1024),
+                RxCommand::TiiAllowed(codes) => self.tii.set_allowed(codes),
                 RxCommand::BackgroundPad(on) => {
                     self.background_pad = on;
                     if !on {
