@@ -1269,9 +1269,7 @@ impl Core {
             let subch_id = pc.subch_id;
             for (a, (_, owners)) in pc.journaline.iter_mut() {
                 owners.retain(|&(sid, scids)| {
-                    wanted.iter().any(|w| {
-                        w.0 == subch_id && w.1 == *a && w.2 == sid && matches!(w.3, Want::Journaline(s, _) if s == scids)
-                    })
+                    wanted.iter().any(|w| w.0 == subch_id && w.1 == *a && w.2 == sid && matches!(w.3, Want::Journaline(s, _) if s == scids))
                 });
             }
             pc.tpeg.retain(|a, _| here(a));
