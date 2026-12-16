@@ -779,8 +779,11 @@ struct PacketChannel {
     components: HashMap<u16, (MotDecoder, u32, u16, u16)>,
     /// packet address -> the pass of its carousel being collected (MOT components)
     captures: HashMap<u16, CarouselCapture>,
-    /// packet address -> (Journaline decoder, SId, SCIdS)
-    journaline: HashMap<u16, (JournalineDecoder, u32, u8)>,
+    /// packet address -> (Journaline decoder, every (SId, SCIdS) that lists it). One stream
+    /// can be a component of several services (one SCId in each service's FIG 0/2, e.g.
+    /// Journaline offered under every station of a network): it is decoded once and its
+    /// pages go to each of them.
+    journaline: HashMap<u16, (JournalineDecoder, Vec<(u32, u8)>)>,
     /// packet address -> (TPEG decoder, SId, MSC data groups used)
     tpeg: HashMap<u16, (TpegDecoder, u32, bool)>,
     last_expire: Instant,
@@ -851,10 +854,12 @@ impl PacketChannel {
                 for object in objs {
                     let _ = events.send(RxEvent::DataObject { sid: *sid, scid: *scid, ua_type: *ua, object });
                 }
-            } else if let Some((dec, sid, scids)) = journaline.get_mut(&addr) {
+            } else if let Some((dec, owners)) = journaline.get_mut(&addr) {
                 let ids = dec.push(&dg);
                 if !ids.is_empty() {
-                    let _ = events.send(journaline_event(dec, *sid, *scids, &ids));
+                    for &(sid, scids) in owners.iter() {
+                        let _ = events.send(journaline_event(dec, sid, scids, &ids));
+                    }
                 }
             } else if let Some((dec, _, groups)) = tpeg.get_mut(&addr) {
                 if *groups {
@@ -1260,6 +1265,15 @@ impl Core {
             pc.components.retain(|a, _| here(a));
             pc.captures.retain(|a, _| here(a));
             pc.journaline.retain(|a, _| here(a));
+            // (a service that no longer lists a stream stops getting its pages)
+            let subch_id = pc.subch_id;
+            for (a, (_, owners)) in pc.journaline.iter_mut() {
+                owners.retain(|&(sid, scids)| {
+                    wanted.iter().any(|w| {
+                        w.0 == subch_id && w.1 == *a && w.2 == sid && matches!(w.3, Want::Journaline(s, _) if s == scids)
+                    })
+                });
+            }
             pc.tpeg.retain(|a, _| here(a));
         }
         for (subch_id, addr, sid, want) in wanted {
@@ -1281,11 +1295,20 @@ impl Core {
                     pc.captures.entry(addr).or_default();
                 }
                 Want::Journaline(scids, ext) => {
-                    pc.journaline.entry(addr).or_insert_with(|| {
+                    let (dec, owners) = pc.journaline.entry(addr).or_insert_with(|| {
                         let mut d = JournalineDecoder::new();
                         d.set_extended_header_len(ext);
-                        (d, sid, scids)
+                        (d, Vec::new())
                     });
+                    if !owners.contains(&(sid, scids)) {
+                        owners.push((sid, scids));
+                        // (a service that joins a stream decoded already gets its pages now,
+                        // not only those that change from here on)
+                        if !dec.is_empty() {
+                            let objects = dec.objects().cloned().collect();
+                            let _ = self.events.send(RxEvent::Journaline { sid, scids, objects, removed: Vec::new() });
+                        }
+                    }
                 }
                 Want::Tpeg(groups) => {
                     pc.tpeg.entry(addr).or_insert_with(|| (TpegDecoder::new(), sid, groups));
