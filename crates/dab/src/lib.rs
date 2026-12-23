@@ -30,6 +30,8 @@ pub mod rs;
 pub mod spi;
 pub mod tables;
 pub mod tii;
+mod tiibend;
+mod tiimix;
 pub mod tpeg;
 pub mod viterbi;
 

@@ -4,6 +4,8 @@
 use super::*;
 use rand::seq::SliceRandom;
 
+/// TII results a complete multiplex waits for: a code is told from the second.
+const TII_RESULTS: u32 = 2;
 /// A channel whose last LOCAL_SCANS scans all found a multiplex at LOCAL_SNR_DB
 /// or more holds a strong local: nothing from afar comes through on it, so the
 /// background and DX scans visit it only every LOCAL_EVERY-th pass (the station
@@ -156,7 +158,6 @@ impl Radio {
             silent,
             return_to,
             tii: Vec::new(),
-            tii_count: HashMap::new(),
             tii_results: 0,
             dx,
             other_gain: false,
@@ -321,8 +322,8 @@ impl Radio {
                 } else if complete
                     && elapsed > Duration::from_millis(3000)
                     // (over the air its TII too: the first result comes about 3 s after the
-                    // tuning, a code counts from the second, 1.5 s later)
-                    && !(scan.tii_results < TII_CONFIRM && self.signal.input == "rf" && elapsed < Duration::from_millis(7000))
+                    // tuning, a code is told from the second, 1.5 s later)
+                    && !(scan.tii_results < TII_RESULTS && self.signal.input == "rf" && elapsed < Duration::from_millis(7000))
                 {
                     let ch = scan.channels[scan.index].clone();
                     if scan.other_gain {
@@ -455,7 +456,6 @@ impl Radio {
             scan.gain_tried = None;
             scan.seen_signal = false;
             scan.tii.clear();
-            scan.tii_count.clear();
             scan.tii_results = 0;
             if let Some(dx) = scan.dx.as_mut() {
                 dx.tii.clear();

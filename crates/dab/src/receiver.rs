@@ -1445,7 +1445,7 @@ impl FrameSink for Core {
 
         // TII
         let t = Instant::now();
-        if let Some(codes) = self.tii.push(&frame.null_fft) {
+        if let Some(codes) = self.tii.push_at(&frame.null_fft, frame.clock, frame.place) {
             let _ = self.events.send(RxEvent::Tii { codes, pairs: self.tii.last_pairs.clone() });
         }
         spent.tii = t.elapsed();

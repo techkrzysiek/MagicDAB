@@ -20,6 +20,10 @@ use std::time::Instant;
 fn main() {
     // (RUST_LOG=info: the receiver's log, MAGICDAB_PROFILE=1 the demodulator's profile)
     env_logger::init();
+    // (a file is read faster than it was sent: the TII results wait for their checks)
+    if std::env::var_os("MAGICDAB_TIIWAIT").is_none() {
+        std::env::set_var("MAGICDAB_TIIWAIT", "1");
+    }
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
         eprintln!("usage: uffplay <file> [seconds] [--sid 0x...] [--wav out.wav] [--all] [--skip s] [--awgn dB]");

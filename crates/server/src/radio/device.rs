@@ -395,7 +395,6 @@ impl Radio {
         self.labels = Arc::new(LongLabels::new());
         self.ensemble_msg = None;
         self.tii_codes.clear();
-        self.tii_count.clear();
         self.tii = json!({"type": "tii", "codes": []});
         self.tii_admin = None;
         self.signal = SignalInfo::default();

@@ -32,6 +32,9 @@ pub struct Frame {
     /// How far the sample clock is off (parts of one, a fast sender positive):
     /// a carrier k lies at k (1 + clock) in `null_fft`.
     pub clock: f32,
+    /// Where the window of `null_fft` begins against the sender's frames (samples,
+    /// from any one place while synchronised): it moves with the timing.
+    pub place: f64,
     pub snr_db: f32,
     /// The SNR of this frame as shown (`shown_noise`, at most `mer_db`), not smoothed.
     pub snr_shown_db: f32,
@@ -283,8 +286,8 @@ impl Drift {
 /// received spoils the frequency offset, which is measured from the samples
 /// with everything in them, and leaks onto the carriers in the FFT.
 const LOW_PASS: [f32; 16] = [
-    0.824728, 0.161104, -0.135784, 0.099585, -0.059764, 0.023538, 0.003657, -0.019287, 0.023867, -0.020267, 0.012458, -0.004200,
-    -0.001917, 0.004865, -0.004983, 0.004766,
+    0.824728, 0.161104, -0.135784, 0.099585, -0.059764, 0.023538, 0.003657, -0.019287, 0.023867, -0.020267, 0.012458, -0.004200, -0.001917,
+    0.004865, -0.004983, 0.004766,
 ];
 /// Samples the filter delays, and those before a sample it needs.
 const LOW_PASS_DELAY: usize = LOW_PASS.len() - 1;
@@ -595,6 +598,8 @@ pub struct OfdmDemodulator {
     /// The whole way the window went after the last frame, and what is left of
     /// the clock's part of it (less than a sample).
     moved: i32,
+    /// Where the windows are against the sender's frames (samples).
+    place: f64,
     way_rest: f32,
     /// Tap where the strongest path of the next frame is expected.
     peak_tap: i32,
@@ -714,6 +719,7 @@ impl OfdmDemodulator {
             s2c: vec![0.0; T_U],
             pdp_shift: 0,
             moved: 0,
+            place: 0.0,
             way_rest: 0.0,
             peak_tap: 0,
             view_pdp: vec![0.0; T_U],
@@ -742,6 +748,7 @@ impl OfdmDemodulator {
                 msc: vec![0; MSC_SYMBOLS * BITS_PER_SYMBOL],
                 null_fft: vec![Complex32::new(0.0, 0.0); T_U],
                 clock: 0.0,
+                place: 0.0,
                 msc_mask: [u64::MAX; 2],
                 snr_db: 0.0,
                 snr_shown_db: 0.0,
@@ -1470,7 +1477,7 @@ impl OfdmDemodulator {
         // null symbol level vs signal level, null symbol spectrum (TII, noise
         // floor); skipped when a realignment moved the null symbol out of the buffer
         let null_valid = base >= -((T_NULL - T_U - NOISE_BACK) as isize);
-        let mut null_back = NOISE_BACK;
+        let mut null_back = NOISE_BACK as i32;
         if null_valid {
             let s = self.buf.slice(at(T_NULL - T_U - NOISE_BACK), T_U);
             self.null_noise.copy_from_slice(s);
@@ -1478,15 +1485,17 @@ impl OfdmDemodulator {
             // TII from a window clear of the phase reference symbol of early
             // paths and of the symbol before from late ones, where the buffer has it
             let back = null_window_back(&self.cir, adv as i32);
-            if back != NOISE_BACK && base >= -((T_NULL - T_U - back) as isize) {
+            let from = (T_NULL - T_U) as isize - back as isize;
+            if back != null_back && base + from >= 0 {
                 null_back = back;
-                let s = self.buf.slice(at(T_NULL - T_U - back), T_U);
+                let s = self.buf.slice((base + from) as usize, T_U);
                 self.frame.null_fft.copy_from_slice(s);
                 self.fft.process_with_scratch(&mut self.frame.null_fft, &mut self.scratch);
             } else {
                 self.frame.null_fft.copy_from_slice(&self.null_noise);
             }
         }
+        self.frame.place = self.place + base as f64 - null_back as f64;
 
         // fractional frequency offset from the cyclic prefix
         let fine_offset = self.prefix_offset((0..L).map(|l| at(T_NULL + l * T_S)));
@@ -1875,7 +1884,7 @@ impl OfdmDemodulator {
                 self.add_spectrum(at(T_NULL + l * T_S + T_G - adv), &mut signal, 1.0 / L as f32);
             }
             if null_valid {
-                self.add_spectrum(at(T_NULL - T_U - null_back), &mut null, 1.0);
+                self.add_spectrum((base + (T_NULL - T_U) as isize - null_back as isize) as usize, &mut null, 1.0);
             }
             (Some(signal), Some(null))
         } else {
@@ -1972,6 +1981,7 @@ impl OfdmDemodulator {
             self.synced = false;
             sink.sync_state(false, null_ok);
             self.buf.consume(T_F);
+            self.place -= self.drift.way() as f64;
             return true;
         }
 
@@ -1997,6 +2007,7 @@ impl OfdmDemodulator {
         self.way_rest = way - way.round();
         let adj = shift + way.round() as i32;
         self.moved = adj;
+        self.place += (base as i64 + adj as i64) as f64 - self.drift.way() as f64;
         let consume = (T_F as i64 + base as i64 + adj as i64).max(1) as usize;
         self.pdp_shift = shift;
         self.view_shift = shift;
@@ -2709,6 +2720,11 @@ fn proj(c: Complex32, m: usize) -> f32 {
 /// the channel estimate, the timing and the soft decisions).
 const NOISE_BACK: usize = 64;
 
+/// A tap this many times the median one is a path to keep the null symbol's window
+/// clear of. A tuner that bends the signal puts taps up to 17 dB over the median all
+/// over the response, and a path under that is far under the noise in the window.
+const NULL_PATH: f32 = 60.0;
+
 /// Where the FFT window of the null symbol for TII ends, in samples before
 /// the phase reference symbol, from the impulse response of the frame (`cir`,
 /// T_U taps from the start of the FFT window, the second half meaning
@@ -2718,10 +2734,13 @@ const NOISE_BACK: usize = 64;
 /// -back - d samples of it when d < -back, and that adds up in the TII pairs
 /// like a code (pre-echoes of 260 and 310 samples hid four of six codes of a
 /// network). A late path brings the last symbol of the frame before,
-/// d - (T_NULL - T_U - back) samples of it. Paths are the taps 10 dB over the
-/// median tap and at most 30 dB under the strongest; the end with the least
-/// power times overlap, the middle one where several are as good.
-fn null_window_back(cir: &[Complex32], adv: i32) -> usize {
+/// d - (T_NULL - T_U - back) samples of it. Paths are the taps `NULL_PATH`
+/// times the median tap and at most 30 dB under the strongest; the end with the least
+/// power times overlap, the middle one where several are as good. It lies after
+/// the start of the phase reference symbol (less than 0) where all paths come
+/// later: an amplifier switched on again takes a while to send TII, and a window
+/// from the start of the null symbol had 100 samples without it.
+fn null_window_back(cir: &[Complex32], adv: i32) -> i32 {
     const STEP: usize = 16;
     let slack = (T_NULL - T_U) as i32;
     let n = cir.len() as i32;
@@ -2729,7 +2748,7 @@ fn null_window_back(cir: &[Complex32], adv: i32) -> usize {
     let peak = p.iter().cloned().fold(0.0, f32::max);
     let mid = p.len() / 2;
     let median = *p.clone().select_nth_unstable_by(mid, |a, b| a.total_cmp(b)).1;
-    let th = (10.0 * median).max(1e-3 * peak);
+    let th = (NULL_PATH * median).max(1e-3 * peak);
     let paths: Vec<(i32, f32)> = p
         .drain(..)
         .enumerate()
@@ -2737,15 +2756,15 @@ fn null_window_back(cir: &[Complex32], adv: i32) -> usize {
         .map(|(i, v)| (if i as i32 >= n / 2 { i as i32 - n } else { i as i32 } - adv, v - median))
         .collect();
     if paths.is_empty() {
-        return slack as usize / 2;
+        return slack / 2;
     }
     let total: f32 = paths.iter().map(|p| p.1).sum();
     let cost = |back: i32| -> f32 { paths.iter().map(|&(d, w)| w * ((-back - d).max(0) + (d - (slack - back)).max(0)) as f32).sum() };
-    let costs: Vec<(i32, f32)> = (0..=slack).step_by(STEP).map(|b| (b, cost(b))).collect();
+    let costs: Vec<(i32, f32)> = (-slack..=slack).step_by(STEP).map(|b| (b, cost(b))).collect();
     let min = costs.iter().map(|c| c.1).fold(f32::INFINITY, f32::min);
     // (within all power overlapping by one sample of the best)
     let best: Vec<i32> = costs.iter().filter(|c| c.1 <= min + total).map(|c| c.0).collect();
-    best[best.len() / 2] as usize
+    best[best.len() / 2]
 }
 
 /// The power from which a tap of a power delay profile is a path: 3x the noise
@@ -2970,6 +2989,9 @@ mod window_tests {
         // a late path of 400: the window starts after the symbol before ends
         let b = null_window_back(&cir(&[(0, 1.0), (400, 0.1)], adv), adv);
         assert!(b <= 208, "{b}");
+        // all paths later than the timing: still the middle of their null symbol
+        let b = null_window_back(&cir(&[(410, 1.0)], adv), adv);
+        assert!((304 - 410 - b).abs() <= 16, "{b}");
         // a path 40 dB down does not count
         assert_eq!(null_window_back(&cir(&[(0, 1.0), (-500, 1e-4)], adv), adv), 304);
     }
