@@ -1149,6 +1149,12 @@ impl Radio {
                 }
                 s.ensemble = ens;
                 s.labels = labels;
+                if self.spi.on_ensemble(&s.ensemble, identified) {
+                    self.logos_dirty = true;
+                }
+                self.spi.si_seen.clear();
+                self.spi.logo_seen.clear();
+                self.spi.si_shared.clear();
                 s.ensemble_msg = None;
                 s.ensemble_changed = Instant::now();
                 // (the stations of a stream go to the list of all stations too)
@@ -1246,6 +1252,7 @@ impl Radio {
                 }
                 self.spi.si_seen.clear();
                 self.spi.logo_seen.clear();
+                self.spi.si_shared.clear();
             }
             RxEvent::CarouselPass { sid, scid, ua_type, pass } => crate::carousel::store(channel, sid, scid, ua_type, pass),
             RxEvent::DataProgress { sid, scid, ua_type, progress, objects } => {
@@ -1276,6 +1283,7 @@ impl Radio {
                     }
                     self.spi.si_seen.clear();
                     self.spi.logo_seen.clear();
+                    self.spi.si_shared.clear();
                     return;
                 }
                 // only real pictures (the main receiver keeps the odd ones for inspection)

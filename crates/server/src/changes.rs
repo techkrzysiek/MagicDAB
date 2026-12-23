@@ -690,10 +690,14 @@ impl ChangeTracker {
         ens: &Ensemble,
         seen: Vec<(u8, u32, crate::sichanges::SiFields)>,
         logos: Vec<(u8, u32, String, String)>,
+        shared: Vec<(u8, u32)>,
         mute: &crate::config::NotifyMute,
     ) -> Option<ChangeEvent> {
         let eid = ens.eid?;
         let now = std::time::Instant::now();
+        for (ecc, sid) in shared {
+            self.si.shared(&format!("{ecc:02X}{sid:04X}"));
+        }
         let mut changes = Vec::new();
         // another picture of a logo (of the same size: new sizes are siLogos)
         for (ecc, sid, size, hash) in logos {
@@ -2323,10 +2327,10 @@ mod tests {
         let mute = crate::config::NotifyMute::default();
         // learnt, then a new name twice (half a minute apart: not in a test, so
         // the confirmation time is checked by sichanges.rs)
-        assert!(t.observe_si("8C", &ens, vec![(0xE2, sid, si("Radio A"))], vec![], &mute).is_none());
-        assert!(t.observe_si("8C", &ens, vec![(0xE2, sid, si("Radio B"))], vec![], &mute).is_none());
+        assert!(t.observe_si("8C", &ens, vec![(0xE2, sid, si("Radio A"))], vec![], vec![], &mute).is_none());
+        assert!(t.observe_si("8C", &ens, vec![(0xE2, sid, si("Radio B"))], vec![], vec![], &mute).is_none());
         // a station of another multiplex in the same document: not this one's
-        assert!(t.observe_si("8C", &ens, vec![(0xE2, 0x7777, si("Other"))], vec![], &mute).is_none());
+        assert!(t.observe_si("8C", &ens, vec![(0xE2, 0x7777, si("Other"))], vec![], vec![], &mute).is_none());
         // new pictures of two logos in one batch: one line
         let mut into = Vec::new();
         merge(&mut into, change("siLogoImage", Some("4A91"), "Radio A", None, Some("600×600")));

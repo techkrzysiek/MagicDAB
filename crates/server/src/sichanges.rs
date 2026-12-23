@@ -10,7 +10,7 @@
 
 use magicdab_dab::spi::ServiceInfo;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -53,6 +53,9 @@ pub fn fields_of(s: &ServiceInfo) -> SiFields {
 struct Known {
     /// Per station ("E24A91"): per field, its values (the current one last).
     services: HashMap<String, BTreeMap<String, Vec<String>>>,
+    /// The stations learnt anew because the SI has another one of their SId.
+    #[serde(default)]
+    shared: BTreeSet<String>,
 }
 
 pub struct SiTracker {
@@ -75,6 +78,17 @@ impl SiTracker {
             if std::fs::write(&tmp, s).is_ok() {
                 let _ = std::fs::rename(tmp, &self.path);
             }
+        }
+    }
+
+    /// The SI gives the SId of station `key` to another one too, and now only
+    /// its own entry comes here: what is known may be of the other, so it is
+    /// learnt anew, once.
+    pub fn shared(&mut self, key: &str) {
+        if self.known.shared.insert(key.to_string()) {
+            self.known.services.remove(key);
+            self.pending.retain(|(k, _), _| k != key);
+            self.save();
         }
     }
 
@@ -182,6 +196,27 @@ mod tests {
         assert!(c.is_empty());
         let c = again.seen("E24A91", fields_of(&info("Radio C", &[(32, 32), (600, 600)])), at(540));
         assert_eq!(c, vec![("siMediumName", "Radio A".to_string(), "Radio C".to_string())]);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_station_that_shares_its_sid_is_learnt_anew_once() {
+        let (mut t, d) = tracker("shared");
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        // what was learnt is of the other station of this SId
+        assert!(t.seen("E11A2B", fields_of(&info("Radio A", &[(32, 32)])), at(0)).is_empty());
+        assert!(!t.logo_seen("E11A2B", "32×32", "aaaa", at(0)));
+        for i in 1..4 {
+            t.shared("E11A2B");
+            assert!(t.seen("E11A2B", fields_of(&info("Radio B", &[(32, 32)])), at(i * 60)).is_empty());
+            assert!(!t.logo_seen("E11A2B", "32×32", "bbbb", at(i * 60)));
+        }
+        // its own changes are news, also after a restart
+        let mut t = SiTracker::load(&d);
+        t.shared("E11A2B");
+        assert!(!t.logo_seen("E11A2B", "32×32", "cccc", at(300)));
+        assert!(t.logo_seen("E11A2B", "32×32", "cccc", at(360)));
         let _ = std::fs::remove_dir_all(d);
     }
 

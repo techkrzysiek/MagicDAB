@@ -117,6 +117,11 @@ impl Radio {
                 }
                 self.ensemble = e;
                 self.labels = labels;
+                if self.spi.on_ensemble(&self.ensemble, identified || replaced) {
+                    self.logos_dirty = true;
+                    self.logos_changed = Some(Instant::now());
+                }
+                self.observe_si();
                 self.update_vis();
                 if self.last_fig_observe.elapsed() > Duration::from_secs(10) {
                     self.observe_fig_cache();

@@ -315,7 +315,7 @@ impl Radio {
         self.journaline.clear();
         self.tpeg.clear();
         self.dyn_labels.clear();
-        self.gallery.clear();
+        self.gallery.tune(&channel);
         self.spi.clear_session();
         self.channel = Some(channel.clone());
         self.frequency = freq;

@@ -181,7 +181,20 @@ mod tests {
         assert_eq!((log.entries[0].service.clone(), log.entries[0].ensemble.clone()), (None, String::new()));
         let mut named = ens(&[(1, 0b10, 10)]);
         named.label = Some(Label { text: "MUX D ".into(), short: String::new() });
-        let component = Component { subch_id: Some(10), primary: true, ..Default::default() };
+        let component = Component {
+            tmid: 0,
+            ctype: 63,
+            subch_id: Some(10),
+            scid: None,
+            scids: Some(0),
+            primary: true,
+            ca: false,
+            label: None,
+            language: None,
+            user_apps: Vec::new(),
+            packet_address: None,
+            dg_flag: false,
+        };
         named.services.insert(
             0x2F1A,
             Service {

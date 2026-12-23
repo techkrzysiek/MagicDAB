@@ -378,7 +378,7 @@ pub struct Radio {
     /// Services of the multiplex changing their label all the time.
     dyn_labels: crate::dynlabels::DynamicLabels,
     /// Slides of the services seen during this session (Slides view).
-    gallery: crate::gallery::Gallery,
+    gallery: crate::gallery::Galleries,
     txdb: TxDb,
     main_service: Option<ServiceKey>,
     scan: Option<BandScan>,
@@ -1422,8 +1422,9 @@ impl Radio {
     fn observe_si(&mut self) {
         let seen = std::mem::take(&mut self.spi.si_seen);
         let logos = std::mem::take(&mut self.spi.logo_seen);
+        let shared = std::mem::take(&mut self.spi.si_shared);
         let Some(ch) = self.channel.clone().filter(|_| !(seen.is_empty() && logos.is_empty()) && !self.awaiting_retune) else { return };
-        if let Some(ev) = self.changes.observe_si(&ch, &self.ensemble, seen, logos, &self.settings.notify_mute) {
+        if let Some(ev) = self.changes.observe_si(&ch, &self.ensemble, seen, logos, shared, &self.settings.notify_mute) {
             log::info!("SI changes on {}: {} item(s)", ch, ev.changes.len());
             self.hub.broadcast_all(text(&json!({"type": "change", "event": ev})));
             self.changes.defer(&ev);

@@ -3,10 +3,10 @@
 
 use magicdab_dab::ensemble::Ensemble;
 use magicdab_dab::mot::{Issues, MotIssue, MotObject};
-use magicdab_dab::spi::{self, LogoRef};
+use magicdab_dab::spi::{self, LogoRef, ServiceInfo};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -251,6 +251,18 @@ pub struct SpiDoc {
 
 const MAX_DOCS: usize = 120;
 
+/// How long the documents of a multiplex wait for its ECC (FIG 0/9): one that
+/// sends none gives them without it after that.
+const ECC_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Whether two documents are of one multiplex, of which the first came without
+/// its ECC: "MUX A (001234)" and "MUX A (E11234)".
+fn without_ecc_of(d: &SpiDoc, other: &SpiDoc) -> bool {
+    let id = |d: &SpiDoc| d.scope.strip_suffix(')').and_then(|s| s.rsplit_once('(')).map(|(_, id)| id.to_string());
+    let (Some(a), Some(b)) = (id(d), id(other)) else { return false };
+    d.source == "SPI" && other.source == "SPI" && a.len() == 6 && b.len() == 6 && a[..2] == *"00" && b[..2] != *"00" && a[2..] == b[2..]
+}
+
 fn doc_id(key: &str) -> String {
     // FNV-1a
     let mut h: u64 = 0xcbf29ce484222325;
@@ -331,6 +343,32 @@ fn logo_issues(l: &LogoRef, data: &[u8]) -> Vec<MotIssue> {
     out
 }
 
+/// Two addresses of one logo: by the file name ("cho.png" and "/cho.png").
+fn same_file(a: &str, b: &str) -> bool {
+    let file = |url: &str| url.rsplit('/').next().unwrap_or(url).to_ascii_lowercase();
+    a == b || file(a) == file(b)
+}
+
+/// The names of an SI entry, to compare.
+fn names_of(s: &ServiceInfo) -> Vec<String> {
+    [&s.short_name, &s.medium_name, &s.long_name].into_iter().flatten().map(|n| crate::radiodns::name_key(n)).collect()
+}
+
+/// The entries of an SI document that are the station's, of those that carry
+/// its SId: the ones named most like its label. All of them when none is, or
+/// with no label known.
+fn own_entries<'a>(entries: Vec<&'a ServiceInfo>, label: Option<&str>) -> Vec<&'a ServiceInfo> {
+    use crate::radiodns::{name_key, similar};
+    let Some(key) = label.map(name_key).filter(|k| !k.is_empty()) else { return entries };
+    // (the very name before one that holds it: "Kite" and "Kite North")
+    let score = |s: &ServiceInfo| names_of(s).iter().map(|n| if *n == key { 2.0 } else { similar(n, &key) }).fold(0.0, f64::max);
+    let best = entries.iter().map(|s| score(s)).fold(0.0, f64::max);
+    if best < 0.5 {
+        return entries;
+    }
+    entries.into_iter().filter(|s| score(s) == best).collect()
+}
+
 pub struct SpiStore {
     dir: PathBuf,
     index: Index,
@@ -342,14 +380,24 @@ pub struct SpiStore {
     /// The broadcast logos as they came: (ECC, SId, size "600×600", hash of
     /// the picture), for the change log as well.
     pub logo_seen: Vec<(u8, u32, String, String)>,
+    /// The stations (ECC, SId) whose SId the SI gives to entries of different
+    /// names, the station's own one known: what the change log knows of them
+    /// may be of the other one.
+    pub si_shared: Vec<(u8, u32)>,
+    /// As si_shared, the station's own entry not known yet (no label): not for
+    /// the change log.
+    si_unsure: HashSet<(u8, u32)>,
     /// Logo references from SI documents waiting for their MOT object: (SId,
     /// or EId of a multiplex's own logo, ECC, a multiplex's own, the logo).
     pending: Vec<(u32, u8, bool, LogoRef)>,
     /// The logos each SI document lists for a station ((ECC, SId) -> document
     /// -> logos): a logo goes only when no document describing the station
-    /// lists it. Two documents (of two multiplexes carrying a station, or two
-    /// entries of one) may list different ones.
+    /// lists it. The documents of two multiplexes carrying a station may list
+    /// different ones.
     si_logos: HashMap<(u8, u32), HashMap<String, Vec<LogoRef>>>,
+    /// The documents of multiplexes whose ECC is not received yet (EId, since
+    /// when, the document): decoded once it is.
+    waiting: Vec<(u16, std::time::Instant, MotObject)>,
     /// What is wrong with the SPI carousel of each multiplex (UEId): the
     /// SPI diagnostics of the interface.
     health: HashMap<u32, Health>,
@@ -462,6 +510,17 @@ impl SpiStore {
         if dropped > 0 {
             log::info!("{dropped} logo(s) that are no PNG, JPEG, GIF, WebP or BMP picture removed");
         }
+        // documents kept without the multiplex they are of, and the ones without
+        // its ECC that are there with it too
+        let all = index.docs.clone();
+        index.docs.retain(|d| {
+            let twice = d.source == "SPI" && d.scope.ends_with("(000000)") || all.iter().any(|o| without_ecc_of(d, o));
+            if twice {
+                let _ = std::fs::remove_file(data_dir.join("spi").join(format!("{}.xml", d.id)));
+            }
+            !twice
+        });
+        let fewer_docs = index.docs.len() < all.len();
         SpiStore {
             dir,
             index,
@@ -470,11 +529,14 @@ impl SpiStore {
             si_logos: HashMap::new(),
             si_seen: Vec::new(),
             logo_seen: Vec::new(),
+            si_shared: Vec::new(),
+            si_unsure: HashSet::new(),
+            waiting: Vec::new(),
             health: HashMap::new(),
             documents: 0,
             docs_dirty: false,
             // (written as it is now soon)
-            unsaved: (dropped > 0 || renamed).then(std::time::Instant::now),
+            unsaved: (dropped > 0 || renamed || fewer_docs).then(std::time::Instant::now),
         }
     }
 
@@ -580,7 +642,12 @@ impl SpiStore {
             }
         }
         let file = format!("{id}.{}", ext_for(&mime));
-        if source == "SPI" && !ensemble {
+        // (two logos of this size in the SI of the station: the one kept stays
+        // while it is listed, they do not take turns)
+        if source == "SPI" && !ensemble && self.index.logos.iter().any(|v| v.id == id && self.listed_beside(ecc, sid, &v.url, url)) {
+            return false;
+        }
+        if source == "SPI" && !ensemble && !self.si_unsure.contains(&(ecc, sid)) {
             use sha2::Digest;
             let hash: String = sha2::Sha256::digest(data).iter().take(8).map(|b| format!("{b:02x}")).collect();
             self.logo_seen.push((ecc, sid, format!("{w}×{h}"), hash));
@@ -631,12 +698,24 @@ impl SpiStore {
         true
     }
 
+    /// The SI of one multiplex lists both logos for the station, `kept` and
+    /// `new`: two different files.
+    fn listed_beside(&self, ecc: u8, sid: u32, kept: &str, new: &str) -> bool {
+        if same_file(kept, new) {
+            return false;
+        }
+        let Some(docs) = self.si_logos.get(&(ecc, sid)) else { return false };
+        // (documents by their multiplex: "spi:E11234:SI")
+        let listing = |url: &str| -> HashSet<&str> {
+            docs.iter().filter(|(_, l)| l.iter().any(|l| same_file(&l.url, url))).filter_map(|(k, _)| k.split(':').nth(1)).collect()
+        };
+        !listing(kept).is_disjoint(&listing(new))
+    }
+
     /// The logos of a station its SPI no longer lists (`listed`: the ones it
     /// has now) are gone, also those still waiting for their picture.
     fn drop_unlisted_logos(&mut self, ecc: u8, sid: u32, listed: &[LogoRef]) -> bool {
-        // (by the file name: "cho.png" and "/cho.png" are one logo)
-        let file = |url: &str| url.rsplit('/').next().unwrap_or(url).to_ascii_lowercase();
-        let has = |url: &str| listed.iter().any(|l| l.url == url || file(&l.url) == file(url));
+        let has = |url: &str| listed.iter().any(|l| same_file(&l.url, url));
         self.pending.retain(|(ps, pe, pens, pl)| *pens || *ps != sid || *pe != ecc || has(&pl.url));
         let (gone, keep): (Vec<LogoVariant>, Vec<LogoVariant>) = std::mem::take(&mut self.index.logos)
             .into_iter()
@@ -669,8 +748,42 @@ impl SpiStore {
         changed
     }
 
+    /// The multiplex as its receiver knows it now, `new` when it was just
+    /// identified: the documents that waited for its ECC. Returns true when logos
+    /// changed.
+    pub fn on_ensemble(&mut self, ens: &Ensemble, new: bool) -> bool {
+        let Some(eid) = ens.eid.filter(|_| !self.waiting.is_empty()) else { return false };
+        if new {
+            self.waiting.retain(|w| w.0 != eid);
+        }
+        if ens.ecc.is_none() {
+            return false;
+        }
+        let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting).into_iter().partition(|w| w.0 == eid);
+        self.waiting = later;
+        now.iter().fold(false, |changed, (_, _, object)| self.take_object(ens, object) | changed)
+    }
+
     /// Handle a MOT object of an SPI channel. Returns true when logos changed.
     pub fn on_object(&mut self, ens: &Ensemble, object: &MotObject) -> bool {
+        // (the rest of the multiplex before a change of the channel)
+        let Some(eid) = ens.eid else { return false };
+        if ens.ecc.is_none() && object.content_type == 7 {
+            let since = self.waiting.iter().filter(|w| w.0 == eid).map(|w| w.1).min().unwrap_or_else(std::time::Instant::now);
+            if since.elapsed() < ECC_WAIT {
+                self.waiting.retain(|w| w.0 != eid || w.2.content_name != object.content_name || w.2.transport_id != object.transport_id);
+                self.waiting.push((eid, since, object.clone()));
+                if self.waiting.len() > MAX_DOCS {
+                    self.waiting.remove(0);
+                }
+                return false;
+            }
+        }
+        let changed = self.on_ensemble(ens, false);
+        self.take_object(ens, object) | changed
+    }
+
+    fn take_object(&mut self, ens: &Ensemble, object: &MotObject) -> bool {
         let mut changed = false;
         let ueid = ens.ueid().unwrap_or(0);
         self.note_mot_issues(ueid, object);
@@ -692,58 +805,7 @@ impl SpiStore {
                     changed |= self.add_epg(&doc, scope.as_deref());
                 }
                 if doc.name == "serviceInformation" {
-                    // the multiplex's own logos, kept by its EId (the interface shows them by the ensemble)
-                    for (ecc, eid, l) in spi::ensemble_logos(&doc) {
-                        let id = eid as u32;
-                        if !self.pending.iter().any(|(ps, _, pens, pl)| *pens && *ps == id && *pl == l) {
-                            self.pending.push((id, ecc, true, l));
-                        }
-                    }
-                    // (the logos of each station in this document, over all its entries)
-                    let doc_key = format!("spi:{ueid:06X}:{name}");
-                    let mut listed: Vec<((u8, u32), Vec<LogoRef>)> = Vec::new();
-                    for s in spi::services(&doc) {
-                        for b in &s.bearers {
-                            let Some((ecc, _eid, sid, scids)) = spi::parse_bearer(b) else { continue };
-                            // (a secondary component of the service, e.g. .1: not the station itself)
-                            if scids != 0 {
-                                continue;
-                            }
-                            let text = ServiceText {
-                                short_name: s.short_name.clone(),
-                                medium_name: s.medium_name.clone(),
-                                long_name: s.long_name.clone(),
-                                description: s.description.clone(),
-                                links: s.links.clone(),
-                            };
-                            changed |= self.set_text(ecc, sid, text);
-                            self.si_seen.push((ecc, sid, crate::sichanges::fields_of(&s)));
-                            if self.si_seen.len() > 500 {
-                                self.si_seen.remove(0);
-                            }
-                            match listed.iter_mut().find(|(k, _)| *k == (ecc, sid)) {
-                                Some((_, logos)) => {
-                                    for l in &s.logos {
-                                        if !logos.contains(l) {
-                                            logos.push(l.clone());
-                                        }
-                                    }
-                                }
-                                None => listed.push(((ecc, sid), s.logos.clone())),
-                            }
-                            for l in &s.logos {
-                                if !self.pending.iter().any(|(ps, _, pens, pl)| !*pens && *ps == sid && pl == l) {
-                                    self.pending.push((sid, ecc, false, l.clone()));
-                                }
-                            }
-                        }
-                    }
-                    for ((ecc, sid), logos) in listed {
-                        let docs = self.si_logos.entry((ecc, sid)).or_default();
-                        docs.insert(doc_key.clone(), logos);
-                        let all: Vec<LogoRef> = docs.values().flatten().cloned().collect();
-                        changed |= self.drop_unlisted_logos(ecc, sid, &all);
-                    }
+                    changed |= self.add_si(ens, ueid, &name, &doc);
                 }
             }
         } else if !object.content_name.is_empty() {
@@ -810,6 +872,84 @@ impl SpiStore {
         changed
     }
 
+    /// The service information `name` of a multiplex: the texts of its stations
+    /// and the logos to wait for. Returns true when something changed.
+    fn add_si(&mut self, ens: &Ensemble, ueid: u32, name: &str, doc: &spi::Element) -> bool {
+        let mut changed = false;
+        // the multiplex's own logos, kept by its EId (the interface shows them by the ensemble)
+        for (ecc, eid, l) in spi::ensemble_logos(doc) {
+            let id = eid as u32;
+            if !self.pending.iter().any(|(ps, _, pens, pl)| *pens && *ps == id && *pl == l) {
+                self.pending.push((id, ecc, true, l));
+            }
+        }
+        // (each station with all its entries)
+        let services = spi::services(doc);
+        let mut stations: Vec<((u8, u32), Vec<&ServiceInfo>)> = Vec::new();
+        for s in &services {
+            for b in &s.bearers {
+                // (a secondary component of the service, e.g. .1: not the station itself)
+                let Some((ecc, _eid, sid, 0)) = spi::parse_bearer(b) else { continue };
+                match stations.iter_mut().find(|(k, _)| *k == (ecc, sid)) {
+                    Some((_, entries)) if entries.iter().any(|e| std::ptr::eq(*e, s)) => {}
+                    Some((_, entries)) => entries.push(s),
+                    None => stations.push(((ecc, sid), vec![s])),
+                }
+            }
+        }
+        let doc_key = format!("spi:{ueid:06X}:{name}");
+        for ((ecc, sid), docs) in self.si_logos.iter_mut() {
+            if !stations.iter().any(|(k, _)| *k == (*ecc, *sid)) {
+                docs.remove(&doc_key);
+            }
+        }
+        for ((ecc, sid), entries) in stations {
+            let label = ens.services.get(&sid).and_then(|s| s.label.as_ref()).map(|l| l.text.as_str());
+            let shared = entries.iter().any(|e| names_of(e) != names_of(entries[0]));
+            let own = own_entries(entries, label);
+            let unsure = shared && label.is_none();
+            if unsure {
+                self.si_unsure.insert((ecc, sid));
+            } else {
+                self.si_unsure.remove(&(ecc, sid));
+                if shared && !self.si_shared.contains(&(ecc, sid)) {
+                    self.si_shared.push((ecc, sid));
+                }
+            }
+            let first = own[0];
+            let text = ServiceText {
+                short_name: first.short_name.clone(),
+                medium_name: first.medium_name.clone(),
+                long_name: first.long_name.clone(),
+                description: first.description.clone(),
+                links: first.links.clone(),
+            };
+            changed |= self.set_text(ecc, sid, text);
+            if !unsure {
+                self.si_seen.push((ecc, sid, crate::sichanges::fields_of(first)));
+                if self.si_seen.len() > 500 {
+                    self.si_seen.remove(0);
+                }
+            }
+            let mut logos: Vec<LogoRef> = Vec::new();
+            for l in own.iter().flat_map(|e| &e.logos) {
+                if !logos.contains(l) {
+                    logos.push(l.clone());
+                }
+            }
+            for l in &logos {
+                if !self.pending.iter().any(|(ps, _, pens, pl)| !*pens && *ps == sid && pl == l) {
+                    self.pending.push((sid, ecc, false, l.clone()));
+                }
+            }
+            let docs = self.si_logos.entry((ecc, sid)).or_default();
+            docs.insert(doc_key.clone(), logos);
+            let all: Vec<LogoRef> = docs.values().flatten().cloned().collect();
+            changed |= self.drop_unlisted_logos(ecc, sid, &all);
+        }
+        changed
+    }
+
     fn add_epg(&mut self, doc: &spi::Element, scope_hint: Option<&str>) -> bool {
         let before = self.index.epg.clone();
         add_programmes(&mut self.index.epg, doc, scope_hint, None, crate::servicelist::now());
@@ -872,6 +1012,16 @@ impl SpiStore {
                 let _ = std::fs::remove_file(dir.join(format!("{}.xml", d.id)));
             }
         }
+        // (the one of the same multiplex from before its ECC was known)
+        if let Some(added) = self.index.docs.last().cloned() {
+            self.index.docs.retain(|d| {
+                let old = without_ecc_of(d, &added);
+                if old {
+                    let _ = std::fs::remove_file(dir.join(format!("{}.xml", d.id)));
+                }
+                !old
+            });
+        }
         self.index.docs.sort_by_key(|d| std::cmp::Reverse(d.received));
         self.docs_dirty = true;
         self.index_changed();
@@ -888,7 +1038,7 @@ impl SpiStore {
     fn forget_gone_docs(&mut self, ueid: u32, directory: &[String], kind: &str, name: &str) {
         let of_this = format!("({ueid:06X})");
         let dir = self.dir.parent().unwrap_or(&self.dir).join("spi");
-        let before = self.index.docs.len();
+        let mut gone_keys: Vec<String> = Vec::new();
         self.index.docs.retain(|d| {
             let gone = d.source == "SPI"
                 && d.scope.ends_with(&of_this)
@@ -896,10 +1046,15 @@ impl SpiStore {
                 && if directory.is_empty() { kind == "serviceInformation" && d.kind == kind } else { !directory.contains(&d.url) };
             if gone {
                 let _ = std::fs::remove_file(dir.join(format!("{}.xml", d.id)));
+                gone_keys.push(format!("spi:{ueid:06X}:{}", d.url));
             }
             !gone
         });
-        if self.index.docs.len() != before {
+        if !gone_keys.is_empty() {
+            // (what they listed holds no logo any more)
+            for docs in self.si_logos.values_mut() {
+                docs.retain(|k, _| !gone_keys.contains(k));
+            }
             self.docs_dirty = true;
             self.index_changed();
         }
@@ -926,7 +1081,7 @@ impl SpiStore {
     /// a multiplex until the flag became 0, while this decoder, which ignores the
     /// flag, showed them all). An error, of each component apart (by its SCId).
     pub fn note_component(&mut self, ens: &Ensemble, sid: u32, scid: u16) {
-        let ueid = ens.ueid().unwrap_or(0);
+        let Some(ueid) = ens.ueid() else { return };
         let issue = ens
             .services
             .get(&sid)
@@ -1144,6 +1299,171 @@ mod tests {
         assert!(!s.drop_unlisted_logos(0xE1, 0x1234, &[logo_ref("logo128.png")]));
         assert!(s.drop_unlisted_logos(0xE1, 0x1234, &[logo_ref("/logo600.png")]));
         assert!(s.index.logos.is_empty() && !file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A multiplex with stations of these labels, and a picture of its carousel.
+    fn mux(eid: u16, stations: &[(u32, Option<&str>)]) -> Ensemble {
+        use magicdab_dab::ensemble::{Label, Service};
+        let mut ens = Ensemble { eid: Some(eid), ecc: Some(0xE1), ..Default::default() };
+        for &(sid, label) in stations {
+            ens.services.insert(sid, Service { sid, label: label.map(|l| Label::new(l.into(), 0)), ..Default::default() });
+        }
+        ens
+    }
+
+    fn picture(name: &str, body: Vec<u8>) -> MotObject {
+        MotObject {
+            transport_id: 1,
+            content_type: 2,
+            content_subtype: 3,
+            content_name: name.into(),
+            mime: None,
+            params: Vec::new(),
+            body_size: body.len(),
+            body,
+            issues: Vec::new(),
+            directory_names: Arc::new(Vec::new()),
+        }
+    }
+
+    fn si(entries: &[(&str, &str)]) -> spi::Element {
+        let services: String = entries
+            .iter()
+            .map(|(name, logo)| {
+                format!(
+                    "<service><mediumName>{name}</mediumName><mediaDescription><multimedia type=\"logo_unrestricted\" \
+                     mimeValue=\"image/png\" url=\"{logo}\" width=\"100\" height=\"70\"/></mediaDescription>\
+                     <bearer id=\"dab:1e1.1234.1a2b.0\"/></service>"
+                )
+            })
+            .collect();
+        spi::parse_xml(&format!("<serviceInformation><services>{services}</services></serviceInformation>")).unwrap()
+    }
+
+    #[test]
+    fn an_sid_the_si_gives_to_two_stations_shows_the_one_on_the_multiplex() {
+        let dir = std::env::temp_dir().join(format!("magicdab-spi-shared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = SpiStore::load(&dir);
+        let doc = si(&[("Kite News", "/news.png"), ("Oxbow", "/oxbow.png")]);
+        let (news, oxbow) = (picture("news.png", png(100, 70, 8, 2, 0)), picture("oxbow.png", png(100, 70, 8, 3, 0)));
+        let shown = |s: &SpiStore| s.index.logos.iter().map(|v| v.url.clone()).collect::<Vec<_>>();
+        // the label not received yet: the first one, nothing for the change log
+        let ens = mux(0x1234, &[(0x1A2B, None)]);
+        s.add_si(&ens, 0xE11234, "SI", &doc);
+        s.on_object(&ens, &news);
+        s.on_object(&ens, &oxbow);
+        assert_eq!(shown(&s), ["/news.png"]);
+        assert!(s.si_seen.is_empty() && s.logo_seen.is_empty() && s.si_shared.is_empty());
+        // the label known: its own, and it stays however often both come
+        let ens = mux(0x1234, &[(0x1A2B, Some("OXBOW"))]);
+        assert!(s.add_si(&ens, 0xE11234, "SI", &doc));
+        s.on_object(&ens, &oxbow);
+        assert_eq!(shown(&s), ["/oxbow.png"]);
+        for _ in 0..3 {
+            assert!(!s.add_si(&ens, 0xE11234, "SI", &doc));
+            assert!(!s.on_object(&ens, &news));
+            assert!(!s.on_object(&ens, &oxbow));
+        }
+        assert_eq!(shown(&s), ["/oxbow.png"]);
+        assert_eq!(s.service_name(0xE1, 0x1A2B).as_deref(), Some("Oxbow"));
+        assert_eq!(s.si_shared, [(0xE1, 0x1A2B)]);
+        assert!(s.si_seen.iter().all(|(_, _, f)| f.contains(&("siMediumName", "Oxbow".to_string()))));
+        assert!(!s.logo_seen.is_empty() && s.logo_seen.iter().all(|l| l.3 == s.logo_seen[0].3));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_logos_of_one_size_do_not_take_turns() {
+        let dir = std::env::temp_dir().join(format!("magicdab-spi-turns-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = SpiStore::load(&dir);
+        let ens = mux(0x1234, &[(0x1A2B, Some("Oxbow"))]);
+        let (a, b) = (picture("a.png", png(100, 70, 8, 2, 0)), picture("b.png", png(100, 70, 8, 3, 0)));
+        let both = si(&[("Oxbow", "/a.png"), ("Oxbow", "/b.png")]);
+        s.add_si(&ens, 0xE11234, "SI", &both);
+        s.on_object(&ens, &a);
+        assert!(!s.on_object(&ens, &b));
+        assert!(!s.add_si(&ens, 0xE11234, "SI", &both) && !s.on_object(&ens, &b));
+        assert_eq!(s.index.logos[0].url, "/a.png");
+        // the one kept no longer listed: the other one, also from a document of a new name
+        s.add_doc("SPI", "spi:E11234:SI", "serviceInformation", "SI", "Mux (E11234)", 1, "<serviceInformation/>");
+        s.forget_gone_docs(0xE11234, &["SI2".into()], "serviceInformation", "SI2");
+        s.add_si(&ens, 0xE11234, "SI2", &si(&[("Oxbow", "/b.png")]));
+        assert!(s.on_object(&ens, &b));
+        assert_eq!(s.index.logos.iter().map(|v| v.url.as_str()).collect::<Vec<_>>(), ["/b.png"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A binary service information with nothing in it, as a MOT object.
+    fn empty_si(name: &str) -> MotObject {
+        MotObject { content_type: 7, body: vec![0x03, 0x00], body_size: 2, ..picture(name, Vec::new()) }
+    }
+
+    #[test]
+    fn a_document_waits_for_the_country_of_its_multiplex() {
+        let dir = std::env::temp_dir().join(format!("magicdab-spi-ecc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = SpiStore::load(&dir);
+        let scopes = |s: &SpiStore| s.index.docs.iter().map(|d| d.scope.clone()).collect::<Vec<_>>();
+        let known = mux(0x1234, &[]);
+        let early = Ensemble { ecc: None, ..known.clone() };
+        // no multiplex (the channel just changed): nothing kept
+        s.on_object(&Ensemble::default(), &empty_si("SI"));
+        assert!(scopes(&s).is_empty() && s.waiting.is_empty());
+        // the ECC not received yet: once, under the whole number
+        s.on_object(&early, &empty_si("SI"));
+        s.on_object(&early, &empty_si("SI"));
+        s.on_ensemble(&early, false);
+        assert!(scopes(&s).is_empty() && s.waiting.len() == 1);
+        s.on_ensemble(&known, false);
+        assert_eq!(scopes(&s), [" (E11234)"]);
+        assert!(s.waiting.is_empty());
+        // what an earlier visit left waiting is not taken for the new one's
+        s.on_object(&early, &empty_si("SI"));
+        s.on_ensemble(&early, true);
+        assert!(s.waiting.is_empty());
+        // a multiplex that sends no ECC gives its documents all the same
+        let other = Ensemble { eid: Some(0x5678), ..early.clone() };
+        s.on_object(&other, &empty_si("SI"));
+        s.waiting[0].1 = std::time::Instant::now().checked_sub(ECC_WAIT).unwrap();
+        s.on_object(&other, &empty_si("SI"));
+        assert_eq!(scopes(&s).iter().filter(|x| x.ends_with("(005678)")).count(), 1);
+        // and once it does, they are there with it alone
+        s.on_object(&mux(0x5678, &[]), &empty_si("SI"));
+        let mut all = scopes(&s);
+        all.sort();
+        assert_eq!(all, [" (E11234)", " (E15678)"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn documents_kept_twice_are_there_once_after_a_start() {
+        let dir = std::env::temp_dir().join(format!("magicdab-spi-twice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = SpiStore::load(&dir);
+        let id = |ueid: u32| doc_id(&format!("spi:{ueid:06X}:SI"));
+        for ueid in [0xE11234, 0, 0x5678, 0x1234] {
+            // (written past add_doc, which leaves no such pair)
+            s.index.docs.push(SpiDoc {
+                id: id(ueid),
+                source: "SPI".into(),
+                kind: "serviceInformation".into(),
+                url: "SI".into(),
+                scope: format!("Mux ({ueid:06X})"),
+                received: 1,
+                size: 1,
+                items: 0,
+                hash: String::new(),
+            });
+            std::fs::create_dir_all(dir.join("spi")).unwrap();
+            std::fs::write(dir.join("spi").join(format!("{}.xml", id(ueid))), "<serviceInformation/>").unwrap();
+        }
+        s.save();
+        let s = SpiStore::load(&dir);
+        assert_eq!(s.index.docs.iter().map(|d| d.scope.as_str()).collect::<Vec<_>>(), ["Mux (E11234)", "Mux (005678)"]);
+        assert_eq!(std::fs::read_dir(dir.join("spi")).unwrap().count(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

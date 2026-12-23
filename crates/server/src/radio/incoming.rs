@@ -862,7 +862,7 @@ impl Radio {
                 let have: Vec<u64> = msg["have"].as_array().map(|a| a.iter().filter_map(|v| v.as_u64()).collect()).unwrap_or_default();
                 // (a listener on a multiplex of its own: the slides of that receiver)
                 let slot = self.hub.slot_of(client);
-                let gallery = match self.slots.get(slot).filter(|_| slot != 0) {
+                let gallery: &crate::gallery::Gallery = match self.slots.get(slot).filter(|_| slot != 0) {
                     Some(e) => &e.slot.gallery,
                     None => &self.gallery,
                 };
