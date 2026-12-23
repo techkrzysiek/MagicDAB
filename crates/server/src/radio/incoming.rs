@@ -349,6 +349,27 @@ impl Radio {
                     self.notice(client, "warning", "tuner_locked");
                     return;
                 }
+                // (what holds the scan on its channel, a new multiplex's report or a
+                // DX recording, ends now: the scan goes on)
+                if msg["action"].as_str() == Some("skip") {
+                    if self.scan_guarded(client) {
+                        self.notice(client, "warning", "scan_by_admin");
+                        return;
+                    }
+                    if self.scan.is_some() && self.holds_scan() {
+                        log::info!(
+                            "client {client} ({}) skipped what held the scan on {}",
+                            self.client_ip(client),
+                            self.channel.as_deref().unwrap_or("-")
+                        );
+                        self.newmux_skip();
+                        if self.dxrec_remaining().is_some() {
+                            self.dxrec_stop("stopped");
+                        }
+                        self.broadcast_state();
+                    }
+                    return;
+                }
                 if msg["action"].as_str() == Some("stop") {
                     if self.scan_guarded(client) {
                         self.notice(client, "warning", "scan_by_admin");

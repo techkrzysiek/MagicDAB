@@ -37,7 +37,9 @@ export default function AnnLogView() {
         {[...entries].reverse().map((e, n) => (
           <tr key={`${e.start}.${e.cluster}.${e.subch}.${n}`} className={e.end == null ? 'on-air' : undefined}>
             <td className="nowrap">{whenShort(e.start)}</td>
-            <td className="nowrap">{e.end == null ? t('ann_log_on_air') : length(e.end - e.start)}</td>
+            <td className="nowrap" title={e.cut ? t('ann_log_cut') : undefined}>
+              {e.end == null ? t('ann_log_on_air') : e.cut ? `≥ ${length(e.end - e.start)}` : length(e.end - e.start)}
+            </td>
             <td>{name(e.types)}</td>
             <td>{e.service || `SubCh ${e.subch}`}</td>
             <td className="hint">

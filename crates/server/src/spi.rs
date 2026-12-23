@@ -345,6 +345,11 @@ pub struct SpiStore {
     /// Logo references from SI documents waiting for their MOT object: (SId,
     /// or EId of a multiplex's own logo, ECC, a multiplex's own, the logo).
     pending: Vec<(u32, u8, bool, LogoRef)>,
+    /// The logos each SI document lists for a station ((ECC, SId) -> document
+    /// -> logos): a logo goes only when no document describing the station
+    /// lists it. Two documents (of two multiplexes carrying a station, or two
+    /// entries of one) may list different ones.
+    si_logos: HashMap<(u8, u32), HashMap<String, Vec<LogoRef>>>,
     /// What is wrong with the SPI carousel of each multiplex (UEId): the
     /// SPI diagnostics of the interface.
     health: HashMap<u32, Health>,
@@ -462,6 +467,7 @@ impl SpiStore {
             index,
             objects: HashMap::new(),
             pending: Vec::new(),
+            si_logos: HashMap::new(),
             si_seen: Vec::new(),
             logo_seen: Vec::new(),
             health: HashMap::new(),
@@ -628,7 +634,9 @@ impl SpiStore {
     /// The logos of a station its SPI no longer lists (`listed`: the ones it
     /// has now) are gone, also those still waiting for their picture.
     fn drop_unlisted_logos(&mut self, ecc: u8, sid: u32, listed: &[LogoRef]) -> bool {
-        let has = |url: &str| listed.iter().any(|l| l.url == url);
+        // (by the file name: "cho.png" and "/cho.png" are one logo)
+        let file = |url: &str| url.rsplit('/').next().unwrap_or(url).to_ascii_lowercase();
+        let has = |url: &str| listed.iter().any(|l| l.url == url || file(&l.url) == file(url));
         self.pending.retain(|(ps, pe, pens, pl)| *pens || *ps != sid || *pe != ecc || has(&pl.url));
         let (gone, keep): (Vec<LogoVariant>, Vec<LogoVariant>) = std::mem::take(&mut self.index.logos)
             .into_iter()
@@ -691,6 +699,9 @@ impl SpiStore {
                             self.pending.push((id, ecc, true, l));
                         }
                     }
+                    // (the logos of each station in this document, over all its entries)
+                    let doc_key = format!("spi:{ueid:06X}:{name}");
+                    let mut listed: Vec<((u8, u32), Vec<LogoRef>)> = Vec::new();
                     for s in spi::services(&doc) {
                         for b in &s.bearers {
                             let Some((ecc, _eid, sid, scids)) = spi::parse_bearer(b) else { continue };
@@ -710,13 +721,28 @@ impl SpiStore {
                             if self.si_seen.len() > 500 {
                                 self.si_seen.remove(0);
                             }
-                            changed |= self.drop_unlisted_logos(ecc, sid, &s.logos);
+                            match listed.iter_mut().find(|(k, _)| *k == (ecc, sid)) {
+                                Some((_, logos)) => {
+                                    for l in &s.logos {
+                                        if !logos.contains(l) {
+                                            logos.push(l.clone());
+                                        }
+                                    }
+                                }
+                                None => listed.push(((ecc, sid), s.logos.clone())),
+                            }
                             for l in &s.logos {
                                 if !self.pending.iter().any(|(ps, _, pens, pl)| !*pens && *ps == sid && pl == l) {
                                     self.pending.push((sid, ecc, false, l.clone()));
                                 }
                             }
                         }
+                    }
+                    for ((ecc, sid), logos) in listed {
+                        let docs = self.si_logos.entry((ecc, sid)).or_default();
+                        docs.insert(doc_key.clone(), logos);
+                        let all: Vec<LogoRef> = docs.values().flatten().cloned().collect();
+                        changed |= self.drop_unlisted_logos(ecc, sid, &all);
                     }
                 }
             }
@@ -1114,6 +1140,8 @@ mod tests {
         assert_eq!(std::fs::read(s.logo_path(v)).unwrap(), new);
         let file = s.logo_path(v);
         assert!(!s.drop_unlisted_logos(0xE1, 0x1234, &[logo_ref("/logo128.png")]));
+        // (the same file named without the path: the same logo)
+        assert!(!s.drop_unlisted_logos(0xE1, 0x1234, &[logo_ref("logo128.png")]));
         assert!(s.drop_unlisted_logos(0xE1, 0x1234, &[logo_ref("/logo600.png")]));
         assert!(s.index.logos.is_empty() && !file.exists());
         let _ = std::fs::remove_dir_all(&dir);

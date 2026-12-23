@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useStore } from '../store'
 import { useT } from '../i18n'
+import { send } from '../ws'
 import type { ScanState } from '../types'
 
 /** Seconds left of what keeps the scan on its channel (a DX recording, the
@@ -25,6 +26,7 @@ function useWaitLeft(scan: ScanState | null | undefined) {
 export function ScanStatus({ scan }: { scan: ScanState }) {
   const t = useT()
   const left = useWaitLeft(scan)
+  const mayStop = useMayStopScan(scan)
   return (
     <span>
       {t('scan_running')} {scan.channel} ({scan.index + 1}/{scan.total}), {t('scan_channels_found')}: {scan.found}
@@ -33,6 +35,14 @@ export function ScanStatus({ scan }: { scan: ScanState }) {
         <span className="scan-wait">
           {' '}
           {scan.channel}: {t(`scan_wait_${scan.wait.reason}` as never).replace('{s}', String(left))}
+          {mayStop && (
+            <>
+              {' '}
+              <button className="btn" onClick={() => send({ type: 'scan', action: 'skip' })}>
+                {t('scan_skip')}
+              </button>
+            </>
+          )}
         </span>
       )}
     </span>

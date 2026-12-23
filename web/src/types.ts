@@ -975,6 +975,8 @@ export interface AnnLogEntry {
   types: string[]
   subch: number
   service: string | null
+  /** ended by the receiver (another channel, a scan, no signal): at least this long */
+  cut?: boolean
 }
 
 /** A token of the REST API (crates/server/src/api.rs), without its secret. */

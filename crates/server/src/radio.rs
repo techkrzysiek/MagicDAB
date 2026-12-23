@@ -1505,7 +1505,8 @@ impl Radio {
         self.step_follow();
         // (not while scanning: a scan only passes by)
         let seen = if self.scan.is_some() { None } else { Some(&*self.ensemble) };
-        if self.ann_log.observe(self.channel.as_deref(), seen, now()) {
+        let logged = self.ann_log.observe(self.channel.as_deref(), seen, now());
+        if logged | self.ann_log.fill_names(&self.service_list) {
             self.hub.broadcast_all(text(&self.ann_log.json()));
         }
         let due = self.update_checked.is_none_or(|t| t.elapsed() > Duration::from_secs(12 * 3600));

@@ -77,6 +77,14 @@ impl Radio {
         Some(WINDOW.saturating_sub(p.started.elapsed()).as_secs())
     }
 
+    /// The report now, with what it has (skipped from the scan's banner):
+    /// the band scan goes on.
+    pub(super) fn newmux_skip(&mut self) {
+        if self.newmux_holds_scan() {
+            self.newmux_finish("");
+        }
+    }
+
     /// From the tick: a sample a second; the report at the end of the
     /// minute, when the signal went or the tuner left.
     pub(super) fn newmux_tick(&mut self) {

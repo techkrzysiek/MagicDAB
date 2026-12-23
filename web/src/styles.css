@@ -685,6 +685,17 @@ input[type='range'] {
   font-weight: 600;
 }
 
+.scan-wait .btn {
+  font-weight: 400;
+}
+
+/* (on a phone the button is under the text, not against it) */
+@media (max-width: 760px) {
+  .scan-wait .btn {
+    margin-top: 6px;
+  }
+}
+
 /* an announcement on air for the station playing (FIG 0/19) */
 .ann-banner {
   display: flex;
@@ -2520,6 +2531,57 @@ table.table {
 
 .ann-log tr.on-air td:nth-child(2) {
   color: #d23b3b;
+}
+
+/* (on a phone each announcement takes two lines: when, what and how long, then
+   the station and its multiplex) */
+@media (max-width: 760px) {
+  .ann-log,
+  .ann-log tbody {
+    display: block;
+  }
+
+  .ann-log thead {
+    display: none;
+  }
+
+  .ann-log tr {
+    display: grid;
+    grid-template: 'time what length' 'time station mux' / auto 1fr auto;
+    column-gap: 12px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--divider-soft);
+  }
+
+  .ann-log td {
+    padding: 1px 0;
+    border: none;
+    white-space: normal;
+    min-width: 0;
+  }
+
+  .ann-log td:nth-child(1) {
+    grid-area: time;
+    min-width: 46px;
+  }
+
+  .ann-log td:nth-child(2) {
+    grid-area: length;
+    text-align: right;
+  }
+
+  .ann-log td:nth-child(3) {
+    grid-area: what;
+  }
+
+  .ann-log td:nth-child(4) {
+    grid-area: station;
+  }
+
+  .ann-log td:nth-child(5) {
+    grid-area: mux;
+    text-align: right;
+  }
 }
 
 .data-tabs .tab.off {
@@ -7043,6 +7105,40 @@ kbd + kbd {
   font-variant-numeric: tabular-nums;
   width: 1%;
   padding-left: 16px;
+}
+
+/* (labels and long texts break into lines: on a phone the table stays in its card) */
+.stats-table td:first-child {
+  white-space: normal;
+}
+
+.stats-table tr.wrap td {
+  white-space: normal;
+}
+
+.stats-kv {
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.stats-kv .v {
+  min-width: 0;
+  text-align: right;
+  overflow-wrap: break-word;
+}
+
+/* (on a phone a long text goes under its label, the whole width of the card) */
+@media (max-width: 600px) {
+  .stats-kv {
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .stats-kv .v {
+    text-align: left;
+  }
 }
 
 @media (max-width: 760px) {

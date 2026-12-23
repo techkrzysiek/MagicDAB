@@ -268,12 +268,24 @@ function Advanced() {
     const e = threads.get(key) ?? { count: 0, cpu: 0 }
     threads.set(key, { count: e.count + th.count, cpu: e.cpu + th.cpu })
   }
-  const kv = (k: string, v: React.ReactNode) => (
-    <tr key={k}>
-      <td>{k}</td>
-      <td className="num">{v}</td>
-    </tr>
-  )
+  // (`wrap`: a text that may be long, the system's name or the processor's: on
+  // a phone it breaks into lines instead of pushing the card out of the screen)
+  const kv = (k: string, v: React.ReactNode, wrap = false) =>
+    wrap ? (
+      <tr key={k} className="wrap">
+        <td colSpan={2}>
+          <div className="stats-kv">
+            <span>{k}</span>
+            <span className="v">{v}</span>
+          </div>
+        </td>
+      </tr>
+    ) : (
+      <tr key={k}>
+        <td>{k}</td>
+        <td className="num">{v}</td>
+      </tr>
+    )
   return (
     <>
       <section className="stats-card">
@@ -316,8 +328,8 @@ function Advanced() {
         <h3>{t('stats_system')}</h3>
         <table className="table stats-table">
           <tbody>
-            {kv(t('stats_os'), s.machine.os)}
-            {kv(t('stats_cpu'), s.machine.cpuModel || '')}
+            {kv(t('stats_os'), s.machine.os, true)}
+            {kv(t('stats_cpu'), s.machine.cpuModel || '', true)}
             {kv(t('stats_cores'), String(s.machine.cores))}
             {kv(t('stats_threads_n'), String(s.process.threads))}
             {kv(t('stats_uptime'), since(s.uptime, t))}

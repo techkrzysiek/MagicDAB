@@ -1228,8 +1228,9 @@ function Internet() {
             {hooks.map((h, i) => (
               <div key={h.id ?? 'new' + i} className="map-row hook-row">
                 <input
-                  type="password"
-                  autoComplete="new-password"
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
                   aria-label={t('discord_webhook')}
                   title={h.id !== undefined && !h.url ? t('secret_kept') : undefined}
                   className={fieldOk('discordWebhooks', [h]) ? '' : 'invalid'}

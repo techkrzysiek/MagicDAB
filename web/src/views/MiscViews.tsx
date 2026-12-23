@@ -85,6 +85,19 @@ const LogRow = memo(function LogRow({ line }: { line: LogLine }) {
   )
 })
 
+/** The lines the page has as a text file (a server without a log file of its
+ *  own, e.g. Docker: what it sent since the page opened, as shown). */
+function saveLines(lines: LogLine[]) {
+  const text = lines.map((l) => `${l.time} ${l.level.padEnd(5)} [${l.target}] ${l.message}`).join('\n') + '\n'
+  const d = new Date()
+  const p = (n: number) => String(n).padStart(2, '0')
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }))
+  a.download = `magicdab-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}.log`
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 10_000)
+}
+
 export function LogView() {
   const t = useT()
   const lines = useStore((s) => s.logLines)
@@ -115,11 +128,10 @@ export function LogView() {
       <ViewHeader />
       <div className="view-body log-view" ref={box} onScroll={onScroll}>
         {/* (where the program writes its log into a file: the phone, Windows; to send on after a drive) */}
-        {logFile && (
-          <button className="btn log-save" onClick={() => downloadFile('log', 'magicdab.log')}>
-            <Download size={14} /> {t('log_save')}
-          </button>
-        )}
+        {/* (elsewhere the lines the page has) */}
+        <button className="btn log-save" onClick={() => (logFile ? downloadFile('log', 'magicdab.log') : saveLines(lines))}>
+          <Download size={14} /> {t('log_save')}
+        </button>
         {shown.map((l) => (
           <LogRow key={idOf(l)} line={l} />
         ))}
