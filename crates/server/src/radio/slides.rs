@@ -69,6 +69,7 @@ pub(super) fn slide_header(key: ServiceKey, object: &magicdab_dab::mot::MotObjec
         // (by its bytes, not as the broadcaster names it: spi.rs, sniff_mime)
         "mime": crate::spi::sniff_mime(&object.body),
         "size": object.body.len(),
+        "seconds": (object.took.as_secs_f64() * 10.0).round() / 10.0,
         "transportId": object.transport_id,
         "categoryTitle": cat_title,
         "clickThroughUrl": click,

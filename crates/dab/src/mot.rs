@@ -5,6 +5,7 @@ use crate::charset;
 use crate::crc::check_crc16;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Something a MOT channel does against EN 301 234 / TS 102 371, or that
 /// may upset receivers: what the decoder notices, shown by the interface
@@ -135,6 +136,8 @@ pub struct MotObject {
     pub body: Vec<u8>,
     /// Body size from the header core.
     pub body_size: usize,
+    /// How long it was received, from its first segment to its last one.
+    pub took: Duration,
     /// What the decoder noticed of the channel so far (MotIssue), and the
     /// names of its MOT directory.
     pub issues: Vec<MotIssue>,
@@ -224,11 +227,29 @@ fn image_cut(mime: &str, body: &[u8]) -> bool {
     }
 }
 
+/// A pause in an object longer than this, with other objects sent meanwhile,
+/// is not a part of its reception (`Pending::heard`).
+const PAUSE: Duration = Duration::from_secs(10);
+
 #[derive(Default)]
 struct Pending {
     header: Segments,
     body: Segments,
     parsed_header: Option<MotObject>,
+    /// Its latest segment, and the time received so far (MotObject::took).
+    last_heard: Option<Instant>,
+    took: Duration,
+}
+
+impl Pending {
+    /// A segment at `now`; `in_a_row`: the segment before it was of this object too.
+    fn heard(&mut self, now: Instant, in_a_row: bool) {
+        let gap = self.last_heard.map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
+        if in_a_row || gap <= PAUSE {
+            self.took += gap;
+        }
+        self.last_heard = Some(now);
+    }
 }
 
 /// Reception of one MOT object: body bytes received of `size`.
@@ -483,6 +504,10 @@ impl MotDecoder {
 
     /// Process one MSC data group; returns completed objects.
     pub fn process(&mut self, dg_bytes: &[u8], out: &mut Vec<MotObject>) {
+        self.process_at(dg_bytes, Instant::now(), out);
+    }
+
+    fn process_at(&mut self, dg_bytes: &[u8], now: Instant, out: &mut Vec<MotObject>) {
         let Some(dg) = parse_data_group(dg_bytes) else { return };
         let (Some(tid), Some(seg)) = (dg.transport_id, dg.segment) else { return };
         // segmentation header: repetition count (3) + segment size (13)
@@ -504,13 +529,14 @@ impl MotDecoder {
         let payload = &dg.data[2..2 + seg_size];
         match dg.dg_type {
             3 => {
-                self.last_tid = Some(tid);
+                let in_a_row = self.last_tid.replace(tid) == Some(tid);
                 let p = self.pending.entry(tid).or_default();
                 // (another object under this id: what came of the earlier one goes,
                 // else their segments were put together into one broken image)
                 if p.header.differs(seg, payload) {
                     *p = Pending::default();
                 }
+                p.heard(now, in_a_row);
                 p.header.add(seg, dg.last, payload);
                 if p.parsed_header.is_none() {
                     if let Some(h) = p.header.complete() {
@@ -523,10 +549,12 @@ impl MotDecoder {
                 self.try_complete(tid, out);
             }
             4 => {
-                self.last_tid = Some(tid);
+                let in_a_row = self.last_tid.replace(tid) == Some(tid);
                 let p = self.pending.entry(tid).or_default();
+                p.heard(now, in_a_row);
                 if p.body.differs(seg, payload) {
                     p.body = Segments::default();
+                    p.took = Duration::ZERO;
                 }
                 p.body.add(seg, dg.last, payload);
                 self.try_complete(tid, out);
@@ -649,6 +677,7 @@ impl MotDecoder {
             self.directory.as_ref().and_then(|(_, e)| e.iter().find(|e| e.transport_id == tid)).map(|e| e.header.clone())
         };
         let Some(mut obj) = header else { return };
+        obj.took = p.took;
         // a receiver may allocate and wait for the size the header gives
         if obj.body_size != body.len() {
             let what = if obj.content_name.is_empty() { format!("TID {tid}") } else { obj.content_name.clone() };
@@ -742,6 +771,36 @@ mod tests {
         m.process(&dg(3, 0, true, 8, &header(2000, "b.jpg")), &mut out);
         m.process(&dg(4, 0, false, 8, &body[..1000]), &mut out);
         assert_eq!(m.receiving().map(|p| (p.bytes, p.size)), Some((1000, 2000)));
+    }
+
+    #[test]
+    fn the_time_an_object_took_is_from_its_first_segment_to_its_last() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let (a, b) = (jpeg(3000, 1), jpeg(1000, 2));
+        let mut m = MotDecoder::new();
+        let mut out = Vec::new();
+        // a slide with its second segment lost, whole with the repetition right after it
+        m.process_at(&dg(3, 0, true, 7, &header(3000, "a.jpg")), at(0), &mut out);
+        m.process_at(&dg(4, 0, false, 7, &a[..1000]), at(4), &mut out);
+        m.process_at(&dg(4, 2, true, 7, &a[2000..]), at(12), &mut out);
+        m.process_at(&dg(4, 0, false, 7, &a[..1000]), at(16), &mut out);
+        m.process_at(&dg(4, 1, false, 7, &a[1000..2000]), at(20), &mut out);
+        assert_eq!(out.pop().map(|o| o.took), Some(Duration::from_secs(20)));
+        // the start of one more repetition, another slide, then the first one again
+        m.process_at(&dg(4, 2, true, 7, &a[2000..]), at(24), &mut out);
+        m.process_at(&dg(3, 0, true, 8, &header(1000, "b.jpg")), at(25), &mut out);
+        m.process_at(&dg(4, 0, true, 8, &b), at(29), &mut out);
+        assert_eq!(out.pop().map(|o| o.took), Some(Duration::from_secs(4)));
+        m.process_at(&dg(3, 0, true, 7, &header(3000, "a.jpg")), at(300), &mut out);
+        m.process_at(&dg(4, 0, false, 7, &a[..1000]), at(304), &mut out);
+        m.process_at(&dg(4, 1, false, 7, &a[1000..2000]), at(308), &mut out);
+        assert_eq!(out.pop().map(|o| o.took), Some(Duration::from_secs(8)), "not the time of the other slide");
+        // two objects sent in turns: each from its first to its last segment
+        m.process_at(&dg(3, 0, true, 1, &header(1000, "c.jpg")), at(400), &mut out);
+        m.process_at(&dg(3, 0, true, 2, &header(1000, "d.jpg")), at(401), &mut out);
+        m.process_at(&dg(4, 0, true, 1, &b), at(403), &mut out);
+        assert_eq!(out.pop().map(|o| o.took), Some(Duration::from_secs(3)));
     }
 
     /// An encoder restarted in the middle of a slide counts its transport ids

@@ -137,6 +137,7 @@ export const ga = {
   no_ensemble: "Níl aon ilphléacs á ghlacadh",
   show_all_stations: "Taispeáin gach stáisiún ({n})",
   slide_receiving: "Sleamhnán á ghlacadh",
+  slide_took: "glactha i {s} s",
   no_stations: "Gan stáisiúin fós: déan scanadh banda",
   mux_tune: "Tiúin chuig an ilphléacs seo",
   mux_empty: "Gan stáisiúin ar an liosta fós",

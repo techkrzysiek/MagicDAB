@@ -10,7 +10,7 @@ import { startRecording, stopRecording } from '../audio/recorder'
 import { player } from '../audio/player'
 import { pageCodec } from '../audio/speaker'
 import { useEffect, useRef } from 'react'
-import { ageShort, ANNOUNCEMENT_TYPES, announcementsFor, announcementSource, audioCoding, channelOrder, componentLabel, dateTime, dlsKey, ensembleEntry, ensembleLabel, findService, fmMhz, fullSid, hex, mhz, playingService, secondaries, whenShort } from '../util'
+import { ageShort, ANNOUNCEMENT_TYPES, announcementsFor, announcementSource, audioCoding, channelOrder, componentLabel, dateTime, dlsKey, ensembleEntry, ensembleLabel, findService, fmMhz, fullSid, hex, mhz, playingService, secondaries, slideInfo, whenShort } from '../util'
 import type { Announcement } from '../util'
 import { announcementBack, goBack, listenToAnnouncement } from '../announcements'
 import type { Service, Linking, LinkInfo, EnsembleEntry } from '../types'
@@ -446,6 +446,7 @@ function ServicePanel({ svc }: { svc?: Service }) {
   const showVis = !!vis && (!data?.slide || preferVis)
   const slide = showVis ? vis : data?.slide
   const slideLink = safeUrl(slide?.clickThroughUrl)
+  const slideTitle = slide && [slide.contentName, slideInfo(t, slide)].filter(Boolean).join('\n')
   const tags = dls?.tags ?? []
   const tag = (name: string) => tags.find((x) => x.name === name)?.text
   // DL Plus: the common tags by name, every other one under its own (INFO.DATE_TIME,
@@ -540,10 +541,10 @@ function ServicePanel({ svc }: { svc?: Service }) {
         {slide ? (
           slideLink ? (
             <a href={slideLink} target="_blank" rel="noreferrer">
-              <img src={slide.url} alt={slide.contentName} />
+              <img src={slide.url} alt={slide.contentName} title={slideTitle} />
             </a>
           ) : (
-            <img src={slide.url} alt={slide.contentName} title={slide.contentName} />
+            <img src={slide.url} alt={slide.contentName} title={slideTitle} />
           )
         ) : slideLogo ? (
           // no slideshow (yet): the station's logo, like a car radio

@@ -591,6 +591,8 @@ export interface Slide {
   contentName: string
   mime: string
   size: number
+  /** how long it was received (absent: from the internet, or not measured) */
+  seconds?: number | null
   categoryTitle: string | null
   clickThroughUrl: string | null
   received: number

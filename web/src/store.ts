@@ -14,6 +14,9 @@ export interface GallerySlide {
   clickThroughUrl: string | null
   contentName: string
   mime: string
+  size: number
+  /** how long it was received (absent: not measured) */
+  seconds?: number | null
   received: number
 }
 

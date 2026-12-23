@@ -144,6 +144,7 @@ export const hr = {
   no_ensemble: "Ne prima se nijedan multipleks",
   show_all_stations: "Prikaži sve postaje ({n})",
   slide_receiving: "Prijam slike",
+  slide_took: "primljeno za {s} s",
   no_stations: "Još nema postaja: pokrenite skeniranje pojasa",
   mux_tune: "Ugodi ovaj multipleks",
   mux_empty: "Još nema postaja na popisu",

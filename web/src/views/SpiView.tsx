@@ -3,7 +3,7 @@ import { ArrowLeft, Check, FileCode2, Image as ImageIcon, Link2, Radio, Tag } fr
 import { load, save, useStore } from '../store'
 import { useT } from '../i18n'
 import { downloadCarousel, requestLogo, send, setSubscriptions } from '../ws'
-import { whenShort } from '../util'
+import { fmtSize, whenShort } from '../util'
 import { safeUrl } from '../components/common'
 import { genreLabel, genrePath } from '../genres'
 import type { CarouselObject, DataProgress, SpiDoc, SpiIssue } from '../types'
@@ -18,10 +18,6 @@ function kids(el: Element | null | undefined, name?: string): Element[] {
 
 function textOf(el: Element | null | undefined) {
   return el?.textContent?.trim() ?? ''
-}
-
-function fmtSize(n: number) {
-  return n >= 1024 * 1024 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${(n / 1024).toFixed(1)} kB` : `${n} B`
 }
 
 interface ParsedBearer {

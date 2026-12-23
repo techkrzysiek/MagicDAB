@@ -144,6 +144,7 @@ export const fr = {
   no_ensemble: "Aucun multiplex reçu",
   show_all_stations: "Afficher toutes les stations ({n})",
   slide_receiving: "Réception de l'image en cours…",
+  slide_took: "reçue en {s} s",
   no_stations: "Pas encore de stations : lancez un scan de la bande",
   mux_tune: "Syntoniser ce multiplex",
   mux_empty: "Pas encore de stations dans la liste",

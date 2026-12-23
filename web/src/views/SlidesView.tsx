@@ -4,7 +4,7 @@ import { useStore, type GallerySlide } from '../store'
 import { useT } from '../i18n'
 import { ViewHeader, safeUrl } from '../components/common'
 import { send } from '../ws'
-import { dateTime, playingService, whenShort } from '../util'
+import { dateTime, fmtSize, playingService, slideInfo, whenShort } from '../util'
 
 /**
  * Slides of the station seen during this session: grouped by category when it
@@ -47,9 +47,11 @@ export default function SlidesView() {
   const recent = useMemo(() => slides.filter((s) => s.category === null).reverse(), [slides])
 
   const tile = (s: GallerySlide) => (
-    <button key={s.id} className="gallery-tile" onClick={() => setOpen(s)} title={s.contentName}>
+    <button key={s.id} className="gallery-tile" onClick={() => setOpen(s)} title={[s.contentName, slideInfo(t, s)].filter(Boolean).join('\n')}>
       {urls[s.id] ? <img src={urls[s.id]} alt={s.contentName} loading="lazy" /> : <div className="gallery-wait" />}
-      <span className="hint">{whenShort(s.received)}</span>
+      <span className="hint">
+        {whenShort(s.received)}, {fmtSize(s.size)}
+      </span>
     </button>
   )
 
@@ -63,7 +65,7 @@ export default function SlidesView() {
             <div className="gallery-tile" title={t('slide_cached_hint')}>
               <img src={cachedSlide.url} alt={cachedSlide.contentName} />
               <span className="hint">
-                {t('slide_cached')}, {whenShort(cachedSlide.received)}
+                {t('slide_cached')}, {whenShort(cachedSlide.received)}, {fmtSize(cachedSlide.size)}
               </span>
             </div>
           </div>
@@ -92,7 +94,9 @@ export default function SlidesView() {
             <div className="gallery-caption">
               {open.categoryTitle && <b>{open.categoryTitle.trim()}, </b>}
               <span>{open.contentName}</span>
-              <span className="hint">, {dateTime(open.received)}</span>
+              <span className="hint">
+                , {dateTime(open.received)}, {slideInfo(t, open)}
+              </span>
               {safeUrl(open.clickThroughUrl) && (
                 <a href={safeUrl(open.clickThroughUrl)} target="_blank" rel="noreferrer" className="gallery-link">
                   <ExternalLink size={14} /> {t('slides_open')}

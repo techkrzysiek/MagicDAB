@@ -114,6 +114,8 @@ impl Gallery {
                             "clickThroughUrl": x.header["clickThroughUrl"],
                             "contentName": x.header["contentName"],
                             "mime": x.header["mime"],
+                            "size": x.data.len(),
+                            "seconds": x.header["seconds"],
                             "received": x.header["received"],
                         })
                     })
@@ -238,6 +240,7 @@ mod tests {
         g.add(1, Some((1, 1)), &h, &pic(3));
         let idx = g.index_json(1);
         assert_eq!(idx["slides"].as_array().unwrap().len(), 2);
+        assert_eq!(idx["slides"][0]["size"], 10);
         assert_eq!(g.images(1, &[]).len(), 2);
         // pictures already shown are not sent again
         let have: Vec<u64> = idx["slides"].as_array().unwrap().iter().map(|s| s["id"].as_u64().unwrap()).collect();

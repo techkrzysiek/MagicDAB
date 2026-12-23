@@ -144,6 +144,7 @@ export const sk = {
   no_ensemble: "Neprijíma sa žiadny multiplex",
   show_all_stations: "Zobraziť všetky stanice ({n})",
   slide_receiving: "Príjem obrázka",
+  slide_took: "prijaté za {s} s",
   no_stations: "Zatiaľ žiadne stanice: spustite sken pásma",
   mux_tune: "Naladiť tento multiplex",
   mux_empty: "Zatiaľ žiadne stanice v zozname",

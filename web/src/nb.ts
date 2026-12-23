@@ -144,6 +144,7 @@ export const nb = {
   no_ensemble: "Ingen multipleks mottatt",
   show_all_stations: "Vis alle stasjoner ({n})",
   slide_receiving: "Mottar bilde",
+  slide_took: "mottatt på {s} s",
   no_stations: "Ingen stasjoner ennå: kjør en båndskanning",
   mux_tune: "Still inn denne multipleksen",
   mux_empty: "Ingen stasjoner i listen ennå",

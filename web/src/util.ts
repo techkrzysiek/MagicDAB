@@ -358,6 +358,15 @@ export function dateTime(ts: number): string {
   return `${pad2(p.d)}.${pad2(p.mo)}.${p.y} ${pad2(p.h)}:${pad2(p.mi)}:${pad2(p.s)}${utcMark()}`
 }
 
+export function fmtSize(n: number) {
+  return n >= 1024 * 1024 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${(n / 1024).toFixed(1)} kB` : `${n} B`
+}
+
+/** Size of a slide and how long it was received ("24.3 kB, received in 14.2 s"). */
+export function slideInfo(t: (key: string) => string, s: { size: number; seconds?: number | null }) {
+  return [fmtSize(s.size), s.seconds ? t('slide_took').replace('{s}', s.seconds.toFixed(1)) : ''].filter(Boolean).join(', ')
+}
+
 /** Time of a unix timestamp, with the date when it is not today. */
 export function whenShort(ts: number) {
   const p = parts(ts)

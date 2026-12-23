@@ -144,6 +144,7 @@ export const es = {
   no_ensemble: "No se recibe ningún múltiplex",
   show_all_stations: "Mostrar todas las emisoras ({n})",
   slide_receiving: "Recibiendo imagen",
+  slide_took: "recibida en {s} s",
   no_stations: "Aún no hay emisoras: haz una exploración de la banda",
   mux_tune: "Sintonizar este múltiplex",
   mux_empty: "Aún no hay emisoras en la lista",

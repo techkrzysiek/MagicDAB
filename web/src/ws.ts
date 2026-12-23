@@ -519,6 +519,7 @@ function handleBinary(buf: ArrayBuffer) {
       contentName: header.contentName,
       mime: header.mime,
       size: header.size,
+      seconds: header.seconds,
       categoryTitle: header.categoryTitle ?? null,
       clickThroughUrl: header.clickThroughUrl ?? null,
       received: header.received,

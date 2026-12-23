@@ -1321,6 +1321,7 @@ mod tests {
             mime: None,
             params: Vec::new(),
             body_size: body.len(),
+            took: std::time::Duration::ZERO,
             body,
             issues: Vec::new(),
             directory_names: Arc::new(Vec::new()),

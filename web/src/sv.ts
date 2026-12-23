@@ -144,6 +144,7 @@ export const sv = {
   no_ensemble: "Ingen multiplex mottagen",
   show_all_stations: "Visa alla stationer ({n})",
   slide_receiving: "Tar emot bild",
+  slide_took: "mottagen på {s} s",
   no_stations: "Inga stationer ännu: kör en bandskanning",
   mux_tune: "Ställ in den här multiplexen",
   mux_empty: "Inga stationer i listan ännu",

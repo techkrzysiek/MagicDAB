@@ -144,6 +144,7 @@ export const da = {
   no_ensemble: "Ingen multiplex modtaget",
   show_all_stations: "Vis alle stationer ({n})",
   slide_receiving: "Modtager billede",
+  slide_took: "modtaget på {s} s",
   no_stations: "Ingen stationer endnu: kør en båndscanning",
   mux_tune: "Stil ind på denne multiplex",
   mux_empty: "Ingen stationer på listen endnu",

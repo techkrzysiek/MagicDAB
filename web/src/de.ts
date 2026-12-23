@@ -142,6 +142,7 @@ export const de = {
   no_ensemble: "Kein Multiplex empfangen",
   show_all_stations: "Alle Sender anzeigen ({n})",
   slide_receiving: "Slideshow wird empfangen",
+  slide_took: "empfangen in {s} s",
   no_stations: "Noch keine Sender: Bandscan durchführen",
   mux_tune: "Diesen Multiplex einstellen",
   mux_empty: "Noch keine Sender in der Liste",

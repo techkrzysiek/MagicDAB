@@ -144,6 +144,7 @@ export const nl = {
   no_ensemble: "Geen multiplex ontvangen",
   show_all_stations: "Alle stations tonen ({n})",
   slide_receiving: "Slide ontvangen",
+  slide_took: "ontvangen in {s} s",
   no_stations: "Nog geen stations: start een bandscan",
   mux_tune: "Deze multiplex afstemmen",
   mux_empty: "Nog geen stations in de lijst",
