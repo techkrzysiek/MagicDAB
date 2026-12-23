@@ -566,29 +566,48 @@ impl Radio {
         let new = !file.exists();
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
             if new {
-                let _ = writeln!(f, "time;channel;frequency;eid;label;main;sub;level;snr;location");
+                // (new columns last: those of older files keep their places)
+                let _ = writeln!(f, "time;channel;frequency;eid;label;main;sub;level;snr;location;distance;azimuth");
             }
             let label = self.ensemble.label.as_ref().map(|l| l.text.clone()).unwrap_or_default();
+            let loc = self.settings.location.as_ref();
+            let near = loc.map(|l| (l.lat, l.lon));
+            let others = self.channel.as_deref().map(|c| self.eids_on_channel(c)).unwrap_or_default();
             for c in &self.tii_codes {
-                let near = self.settings.location.as_ref().map(|l| (l.lat, l.lon));
-                let tx = self.txdb.find(self.ensemble.eid.unwrap_or(0), self.ensemble.ecc, c.main, c.sub, self.frequency, near);
+                let eid = self.ensemble.eid.unwrap_or(0);
+                let tx = self.txdb.find_on_channel(eid, &others, self.ensemble.ecc, c.main, c.sub, self.frequency, near);
                 let _ = writeln!(
                     f,
                     "{};{};{};{:04X};{};{};{};{:.1};{:.1};{}",
                     crate::localtime::now().format("%Y-%m-%d %H:%M:%S"),
                     self.channel.clone().unwrap_or_default(),
                     self.frequency,
-                    self.ensemble.eid.unwrap_or(0),
+                    eid,
                     label,
                     c.main,
                     c.sub,
                     c.level_db,
                     self.signal.snr,
-                    tx.map(|t| t.location.clone()).unwrap_or_default()
+                    tii_log_place(loc, tx)
                 );
             }
         }
     }
+}
+
+/// Distance (km) and azimuth (degrees) of a transmitter from the receiver, to
+/// one decimal; none without both places.
+fn from_receiver(loc: Option<&config::Location>, tx: Option<&crate::txdb::Transmitter>) -> (Option<f64>, Option<f64>) {
+    let (Some(l), Some(t)) = (loc, tx) else { return (None, None) };
+    let (d, a) = distance_azimuth(l.lat, l.lon, t.lat, t.lon);
+    (Some((d * 10.0).round() / 10.0), Some((a * 10.0).round() / 10.0))
+}
+
+/// The last columns of a TII log line: place;distance;azimuth, empty where unknown.
+fn tii_log_place(loc: Option<&config::Location>, tx: Option<&crate::txdb::Transmitter>) -> String {
+    let (distance, azimuth) = from_receiver(loc, tx);
+    let number = |v: Option<f64>| v.map(|v| format!("{v:.1}")).unwrap_or_default();
+    format!("{};{};{}", tx.map_or("", |t| t.location.as_str()), number(distance), number(azimuth))
 }
 
 /// The TII message: the codes heard with their transmitters (distance and
@@ -607,13 +626,7 @@ pub(super) fn tii_view(
         .iter()
         .map(|c| {
             let tx = txdb.find_on_channel(eid, others, ecc, c.main, c.sub, frequency, loc.map(|l| (l.lat, l.lon)));
-            let (dist, az) = match (loc, tx) {
-                (Some(l), Some(t)) => {
-                    let (d, a) = distance_azimuth(l.lat, l.lon, t.lat, t.lon);
-                    (Some((d * 10.0).round() / 10.0), Some((a * 10.0).round() / 10.0))
-                }
-                _ => (None, None),
-            };
+            let (dist, az) = from_receiver(loc, tx);
             json!({
                 "main": c.main,
                 "sub": c.sub,
@@ -701,4 +714,25 @@ pub(super) fn reconfig_list(changes: &[String]) -> String {
 /// switch) or done (`inMs` null).
 pub(super) fn reconfig_json(flags: u8, in_ms: Option<u32>) -> serde_json::Value {
     json!({"type": "reconfig", "flags": flags, "inMs": in_ms})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tii_log_has_the_distance_and_azimuth_of_a_known_transmitter() {
+        let mut db = TxDb::default();
+        db.parse(
+            "id;country;channel;label;eid;tii;location;lat;lon;alt;height;pol;freq;power\n\
+             1;PL;11B;Example Mux;3C9A;807;Eastbrook;51.0;20.0;0;0;v;218.640;10\n",
+        );
+        let tx = db.find(0x3C9A, None, 8, 7, 218_640, None);
+        assert!(tx.is_some());
+        // (one degree of latitude south of it)
+        let rx = config::Location { lat: 50.0, lon: 20.0 };
+        assert_eq!(tii_log_place(Some(&rx), tx), "Eastbrook;111.2;0.0");
+        assert_eq!(tii_log_place(None, tx), "Eastbrook;;", "no receiver location");
+        assert_eq!(tii_log_place(Some(&rx), None), ";;", "a code the lists do not have");
+    }
 }
