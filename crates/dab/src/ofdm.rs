@@ -9,6 +9,7 @@
 use crate::consts::*;
 use num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
+use std::collections::VecDeque;
 use std::f32::consts::PI;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -28,6 +29,9 @@ pub struct Frame {
     pub msc: Vec<i8>,
     /// FFT of the null symbol in bin order (used by the TII decoder).
     pub null_fft: Vec<Complex32>,
+    /// How far the sample clock is off (parts of one, a fast sender positive):
+    /// a carrier k lies at k (1 + clock) in `null_fft`.
+    pub clock: f32,
     pub snr_db: f32,
     /// The SNR of this frame as shown (`shown_noise`, at most `mer_db`), not smoothed.
     pub snr_shown_db: f32,
@@ -177,6 +181,11 @@ const MAX_CARRIER_OFFSET: i32 = 35;
 /// folded into the band (a HackRF at 2.048 MS/s shows the one 1.712 MHz up
 /// at -336 kHz) and the channel got that ensemble.
 const MAX_NCO_HZ: f32 = (MAX_CARRIER_OFFSET + 5) as f32 * CARRIER_SPACING;
+/// The correlation with the phase reference symbol at the carrier offset found,
+/// against the mean of the others, from which the frame in the buffer is taken
+/// with it: noise alone gives 3 now and then at one of the offsets, 6 never. Under
+/// it the next frame has to say the same.
+const SURE_CARRIERS: f32 = 6.0;
 /// Smoothing of the soft bit reference level (per symbol, about 8 frames).
 const SOFT_REF_ALPHA: f32 = 1.0 / 600.0;
 /// Weak multiplexes (weak_sync): the null symbol level against the frame's
@@ -213,8 +222,108 @@ const SRO_MAX: f32 = 2.0 * PI * T_S as f32 * 300e-6 / T_U as f32;
 /// times the phase over 128 carriers is 1.2 radians, clear of pi.
 const SRO_SPAN: usize = 128;
 
+/// The sample clock's offset from the way the FFT windows go against the
+/// sender's frames (their moves and those of the path in them, samples from
+/// one frame to the next): the mean of the last ones but for those far from
+/// their median, where another path was taken for the timing. Good to a few
+/// tenths of a ppm after a few seconds, also at a weak signal.
+#[derive(Default)]
+struct Drift {
+    /// Where the timing's path was in the window of the frame before.
+    path: Option<f32>,
+    ways: VecDeque<f32>,
+}
+
+/// Frames the clock is measured over (20 s: a cold oscillator moves).
+const DRIFT_FRAMES: usize = 200;
+const DRIFT_MIN: usize = 4;
+/// Samples a way may lie from the median one.
+const DRIFT_NEAR: f32 = 3.0;
+/// Longer ways are no clock's (200 ppm).
+const DRIFT_MAX: f32 = 40.0;
+
+impl Drift {
+    /// The path the timing follows (samples in the window; none in a frame
+    /// without a clear one) and how far the window moved from the frame before.
+    /// What was measured stays after a synchronisation: the same clock on every
+    /// channel.
+    fn step(&mut self, path: Option<f32>, moved: i32) {
+        if let (Some(before), Some(now)) = (self.path, path) {
+            let way = moved as f32 + now - before;
+            if way.abs() <= DRIFT_MAX {
+                self.ways.push_back(way);
+                if self.ways.len() > DRIFT_FRAMES {
+                    self.ways.pop_front();
+                }
+            }
+        }
+        self.path = path;
+    }
+
+    /// Samples the sender's frames go against the windows from one to the next.
+    fn way(&self) -> f32 {
+        if self.ways.len() < DRIFT_MIN {
+            return 0.0;
+        }
+        let mut v: Vec<f32> = self.ways.iter().copied().collect();
+        let mid = v.len() / 2;
+        let median = *v.select_nth_unstable_by(mid, |a, b| a.total_cmp(b)).1;
+        v.retain(|w| (w - median).abs() <= DRIFT_NEAR);
+        v.iter().sum::<f32>() / v.len() as f32
+    }
+
+    fn clock(&self) -> f32 {
+        -self.way() / T_F as f32
+    }
+}
+
+/// The input filter: a low-pass around the multiplex (flat to 770 kHz, 6 dB down
+/// at 850 kHz, at least 55 dB from 940 kHz on), symmetric, the middle tap first.
+/// The next multiplex begins at 944 kHz. One much stronger than the multiplex
+/// received spoils the frequency offset, which is measured from the samples
+/// with everything in them, and leaks onto the carriers in the FFT.
+const LOW_PASS: [f32; 16] = [
+    0.824728, 0.161104, -0.135784, 0.099585, -0.059764, 0.023538, 0.003657, -0.019287, 0.023867, -0.020267, 0.012458, -0.004200,
+    -0.001917, 0.004865, -0.004983, 0.004766,
+];
+/// Samples the filter delays, and those before a sample it needs.
+const LOW_PASS_DELAY: usize = LOW_PASS.len() - 1;
+const LOW_PASS_HISTORY: usize = 2 * LOW_PASS_DELAY;
+
+/// `x` (LOW_PASS_HISTORY samples longer than `out`) through the input filter.
+fn low_pass(x: &[Complex32], out: &mut [Complex32]) {
+    // (in blocks that stay in the first cache, three pairs of taps at a time
+    // over a block, by index: the form the compiler makes the fastest vector
+    // code of)
+    const BLOCK: usize = 512;
+    for (at, o) in (0..).step_by(BLOCK).zip(out.chunks_mut(BLOCK)) {
+        let n = o.len();
+        let mid = at + LOW_PASS_DELAY;
+        for (o, x) in o.iter_mut().zip(&x[mid..mid + n]) {
+            *o = x * LOW_PASS[0];
+        }
+        for (k, h) in (1..).step_by(3).zip(LOW_PASS[1..].chunks_exact(3)) {
+            let h = [h[0], h[1], h[2]];
+            let before: [&[Complex32]; 3] = std::array::from_fn(|j| &x[mid - k - j..][..n]);
+            let after: [&[Complex32]; 3] = std::array::from_fn(|j| &x[mid + k + j..][..n]);
+            for i in 0..n {
+                let mut sum = o[i];
+                for j in 0..3 {
+                    sum += (before[j][i] + after[j][i]) * h[j];
+                }
+                o[i] = sum;
+            }
+        }
+    }
+}
+
 struct SampleBuffer {
+    /// The samples, their frequency corrected, through the input filter.
     data: Vec<Complex32>,
+    /// The same before the filter, which delays: `raw[i - LOW_PASS_DELAY]` is
+    /// `data[i]`. `start` keeps LOW_PASS_HISTORY of them before it.
+    raw: Vec<Complex32>,
+    filter: bool,
     start: usize,
     end: usize,
     // numerically controlled oscillator for frequency correction
@@ -230,8 +339,10 @@ impl SampleBuffer {
     fn new() -> Self {
         SampleBuffer {
             data: vec![Complex32::new(0.0, 0.0); 4 * T_F],
-            start: 0,
-            end: 0,
+            raw: vec![Complex32::new(0.0, 0.0); 4 * T_F],
+            filter: input_filter(),
+            start: LOW_PASS_HISTORY,
+            end: LOW_PASS_HISTORY,
             phasor: Complex32::new(1.0, 0.0),
             step: Complex32::new(1.0, 0.0),
             nco_freq: 0.0,
@@ -256,23 +367,26 @@ impl SampleBuffer {
             return true;
         }
         if self.start + n > self.data.len() {
-            self.data.copy_within(self.start..self.end, 0);
-            self.end -= self.start;
-            self.start = 0;
-            if n > self.data.len() {
-                self.data.resize(n, Complex32::new(0.0, 0.0));
+            let from = self.start - LOW_PASS_HISTORY;
+            self.data.copy_within(from..self.end, 0);
+            self.raw.copy_within(from..self.end, 0);
+            self.end -= from;
+            self.start = LOW_PASS_HISTORY;
+            if self.start + n > self.data.len() {
+                self.data.resize(self.start + n, Complex32::new(0.0, 0.0));
+                self.raw.resize(self.start + n, Complex32::new(0.0, 0.0));
             }
         }
         let need = n - self.available();
         let from = self.end;
-        if !src.read(&mut self.data[from..from + need]) {
+        if !src.read(&mut self.raw[from..from + need]) {
             return false;
         }
         // frequency correction
         let t = Instant::now();
         let mut ph = self.phasor;
         let step = self.step;
-        for s in self.data[from..from + need].iter_mut() {
+        for s in self.raw[from..from + need].iter_mut() {
             *s *= ph;
             ph *= step;
             self.since_norm += 1;
@@ -282,13 +396,38 @@ impl SampleBuffer {
             }
         }
         self.phasor = ph;
+        if self.filter {
+            low_pass(&self.raw[from - LOW_PASS_HISTORY..from + need], &mut self.data[from..from + need]);
+        } else {
+            self.data[from..from + need].copy_from_slice(&self.raw[from - LOW_PASS_DELAY..from + need - LOW_PASS_DELAY]);
+        }
         self.end += need;
         self.mix_time += t.elapsed();
         true
     }
 
+    /// The frequency correction moved by `hz`, also in the samples buffered.
+    fn move_frequency(&mut self, hz: f32) {
+        self.set_frequency(self.nco_freq + hz);
+        // (backwards from the last sample: the next one read goes on in phase)
+        let w = 2.0 * PI * hz / SAMPLE_RATE as f32;
+        let from = self.start - LOW_PASS_HISTORY;
+        for (i, (d, r)) in self.data[from..self.end].iter_mut().zip(&mut self.raw[from..self.end]).rev().enumerate() {
+            let turn = Complex32::from_polar(1.0, w * i as f32);
+            *d *= turn;
+            *r *= turn;
+        }
+    }
+
     fn slice(&self, offset: usize, len: usize) -> &[Complex32] {
         &self.data[self.start + offset..self.start + offset + len]
+    }
+
+    /// The samples of `slice` before the input filter (the spectrum shown has
+    /// the neighbouring channels in it).
+    fn slice_unfiltered(&self, offset: usize, len: usize) -> &[Complex32] {
+        let at = self.start + offset - LOW_PASS_DELAY;
+        &self.raw[at..at + len]
     }
 
     fn consume(&mut self, n: usize) {
@@ -296,8 +435,9 @@ impl SampleBuffer {
     }
 
     fn clear(&mut self) {
-        self.start = 0;
-        self.end = 0;
+        self.start = LOW_PASS_HISTORY;
+        self.end = LOW_PASS_HISTORY;
+        self.raw[..LOW_PASS_HISTORY].fill(Complex32::new(0.0, 0.0));
     }
 }
 
@@ -365,6 +505,17 @@ pub struct OfdmDemodulator {
     buf: SampleBuffer,
     synced: bool,
     lost_counter: u32,
+    /// The power of the phase reference symbol of the frames that were fine,
+    /// and the frames in a row with the window off the frame (`OFF_FRAME_CIR`).
+    sig_avg: f32,
+    /// The SNR of the frames that were fine (smoothed): not pulled down by
+    /// the frames of a window off the frame, as `snr` is.
+    good_snr: f32,
+    off_frames: u32,
+    /// Times the window went off the frame while settled since the last log
+    /// line about it, and when that was.
+    off_losses: u32,
+    off_logged: Option<Instant>,
     /// Frames since the synchronisation was acquired (tracking settles first).
     frames_synced: u32,
     /// SNR of the last frame alone (dB), `snr` is its smoothed value.
@@ -407,11 +558,14 @@ pub struct OfdmDemodulator {
     sro_acc: Complex32,
     sro_w4: Vec<Complex32>,
     sro_logged: f32,
+    drift: Drift,
     /// Channel impulse response of the current phase reference symbol.
     cir: Vec<Complex32>,
     /// Spectrum of the null symbol for the noise floor (the window of
     /// NOISE_BACK; the frame's `null_fft` is that of TII, null_window_back).
     null_noise: Vec<Complex32>,
+    /// A window of the spectrum shown (add_spectrum's scratch).
+    view: Vec<Complex32>,
     /// Smoothed power delay profile (aligned to the FFT window).
     pdp: Vec<f32>,
     pdp_frames: u32,
@@ -435,8 +589,15 @@ pub struct OfdmDemodulator {
     /// level of `noise_power`: interference or a filter edge on some carriers).
     cnoise: Vec<f32>,
     s2c: Vec<f32>,
-    /// Window shift applied after the current frame (keeps `pdp` aligned).
+    /// Window shift applied after the current frame (keeps `pdp` aligned), but
+    /// for what the window goes along with the sender's clock.
     pdp_shift: i32,
+    /// The whole way the window went after the last frame, and what is left of
+    /// the clock's part of it (less than a sample).
+    moved: i32,
+    way_rest: f32,
+    /// Tap where the strongest path of the next frame is expected.
+    peak_tap: i32,
     /// Power delay profile shown in the signal view: of every frame (`pdp`
     /// follows the channel estimate, coherent mode only), aligned the same way.
     view_pdp: Vec<f32>,
@@ -510,6 +671,11 @@ impl OfdmDemodulator {
             buf: SampleBuffer::new(),
             synced: false,
             lost_counter: 0,
+            sig_avg: 0.0,
+            good_snr: 0.0,
+            off_frames: 0,
+            off_losses: 0,
+            off_logged: None,
             frames_synced: 0,
             frame_snr: 0.0,
             null_powers: Vec::new(),
@@ -525,6 +691,7 @@ impl OfdmDemodulator {
             sro_avg: Complex32::new(0.0, 0.0),
             sro_len: 0.0,
             sro_frames: 0,
+            drift: Drift::default(),
             sro_fixed: std::env::var("MAGICDAB_SRO_PPM").ok().and_then(|v| v.parse().ok()),
             sro_on: false,
             sro_acc: Complex32::new(0.0, 0.0),
@@ -533,6 +700,7 @@ impl OfdmDemodulator {
             soft_mode: std::env::var("MAGICDAB_SOFTMODE").ok().and_then(|v| v.parse().ok()).unwrap_or(3),
             cir: vec![Complex32::new(0.0, 0.0); T_U],
             null_noise: vec![Complex32::new(0.0, 0.0); T_U],
+            view: vec![Complex32::new(0.0, 0.0); T_U],
             pdp: vec![0.0; T_U],
             pdp_frames: 0,
             trate: 0.0,
@@ -545,6 +713,9 @@ impl OfdmDemodulator {
             cnoise: vec![0.0; T_U],
             s2c: vec![0.0; T_U],
             pdp_shift: 0,
+            moved: 0,
+            way_rest: 0.0,
+            peak_tap: 0,
             view_pdp: vec![0.0; T_U],
             view_frames: 0,
             view_shift: 0,
@@ -570,6 +741,7 @@ impl OfdmDemodulator {
                 fic: vec![0; FIC_BITS],
                 msc: vec![0; MSC_SYMBOLS * BITS_PER_SYMBOL],
                 null_fft: vec![Complex32::new(0.0, 0.0); T_U],
+                clock: 0.0,
                 msc_mask: [u64::MAX; 2],
                 snr_db: 0.0,
                 snr_shown_db: 0.0,
@@ -599,6 +771,9 @@ impl OfdmDemodulator {
         self.buf.clear();
         self.buf.set_frequency(0.0);
         self.lost_counter = 0;
+        self.sig_avg = 0.0;
+        self.good_snr = 0.0;
+        self.off_frames = 0;
         self.frames_synced = 0;
         self.snr = 0.0;
         self.soft_ref = 0.0;
@@ -740,7 +915,6 @@ impl OfdmDemodulator {
         adv: usize,
         dd: bool,
         want_spectrum: bool,
-        spectrum: &mut Option<Vec<f32>>,
         constellation: &mut Option<Vec<Complex32>>,
         rates: &mut Vec<f32>,
     ) -> SymTotals {
@@ -808,11 +982,6 @@ impl OfdmDemodulator {
             }
             t.detected += 1;
             let me = &bufs[l];
-            if let Some(sp) = spectrum.as_mut() {
-                for (i, s) in me.y.iter().enumerate() {
-                    sp[i] += s.norm_sqr();
-                }
-            }
             if l <= FIC_SYMBOLS {
                 t.fic_c4 += (r.c4.norm_sqr() - r.sum_a2).max(0.0).sqrt();
                 t.fic_abs += r.sum_abs;
@@ -904,6 +1073,30 @@ impl OfdmDemodulator {
         self.prof.fft += t.elapsed();
     }
 
+    /// The power of the bins of the window at `offset` before the input filter, added to `sum`.
+    fn add_spectrum(&mut self, offset: usize, sum: &mut [f32], weight: f32) {
+        self.view.copy_from_slice(self.buf.slice_unfiltered(offset, T_U));
+        self.fft.process_with_scratch(&mut self.view, &mut self.scratch);
+        for (p, v) in sum.iter_mut().zip(&self.view) {
+            *p += v.norm_sqr() * weight;
+        }
+    }
+
+    /// The frequency offset of the samples (Hz, within half a carrier) from the
+    /// cyclic prefixes of the symbols that begin at `symbols`.
+    fn prefix_offset(&self, symbols: impl Iterator<Item = usize>) -> f32 {
+        let adv = window_advance();
+        let mut cp = Complex32::new(0.0, 0.0);
+        for s0 in symbols {
+            let g = self.buf.slice(s0 + T_G / 2, T_G / 2 - adv);
+            let u = self.buf.slice(s0 + T_G / 2 + T_U, T_G / 2 - adv);
+            for (a, b) in g.iter().zip(u.iter()) {
+                cp += a * b.conj();
+            }
+        }
+        -cp.arg() / (2.0 * PI) * CARRIER_SPACING
+    }
+
     /// Search the null symbol, estimate integer frequency offset and timing.
     fn acquire(&mut self, src: &mut dyn SampleSource, sink: &mut dyn FrameSink) -> bool {
         let need = T_F + T_NULL + T_S;
@@ -915,10 +1108,7 @@ impl OfdmDemodulator {
             const N: usize = 16;
             let mut acc = vec![0f32; T_U];
             for k in 0..N {
-                self.fft_window(k * (need - T_U) / N, 1);
-                for (a, v) in acc.iter_mut().zip(self.symbols[1].iter()) {
-                    *a += v.norm_sqr() / N as f32;
-                }
+                self.add_spectrum(k * (need - T_U) / N, &mut acc, 1.0 / N as f32);
             }
             sink.spectrum(&acc, self.buf.nco_freq);
         }
@@ -968,9 +1158,22 @@ impl OfdmDemodulator {
         }
         let null_start = (best.1 * ENV_HOP).saturating_sub(spare / 2);
 
+        // The part of the frequency offset within half a carrier, from every
+        // whole symbol in the buffer (of this frame and the one before it): taken
+        // off before the first frame, which would be lost to it otherwise, and
+        // before the search for the carriers, which half a carrier off lie as
+        // close to one place as to the next.
+        let before = (1..=null_start / T_S).map(|n| null_start - n * T_S);
+        let after = (null_start + T_NULL..=need - T_S).step_by(T_S).take(L);
+        let fraction = self.prefix_offset(before.chain(after));
+
         // PRS spectrum
         let prs_off = null_start + T_NULL + T_G - window_advance();
-        self.fft_window(prs_off, 0);
+        let turn = -2.0 * PI * fraction / SAMPLE_RATE as f32;
+        for (i, (o, s)) in self.symbols[0].iter_mut().zip(self.buf.slice(prs_off, T_U)).enumerate() {
+            *o = s * Complex32::from_polar(1.0, turn * i as f32);
+        }
+        self.fft.process_with_scratch(&mut self.symbols[0], &mut self.scratch);
 
         // integer carrier offset by differential correlation with the reference
         let y = &self.symbols[0];
@@ -1004,13 +1207,21 @@ impl OfdmDemodulator {
             self.buf.consume(T_F);
             return true;
         }
+        let shift = fraction + best_m as f32 * CARRIER_SPACING;
         if best_m != 0 {
-            let f = self.buf.nco_freq + best_m as f32 * CARRIER_SPACING;
+            let f = self.buf.nco_freq + shift;
             // (not past what a tuner is off: the search starts again from the tuned frequency)
-            self.buf.set_frequency(if f.abs() > MAX_NCO_HZ { 0.0 } else { f });
-            // samples in the buffer were corrected with the old frequency
-            self.buf.clear();
-            return true;
+            let far = f.abs() > MAX_NCO_HZ;
+            if far || best_c < SURE_CARRIERS * avg_c {
+                self.buf.set_frequency(if far { 0.0 } else { f });
+                // samples in the buffer were corrected with the old frequency
+                self.buf.clear();
+                return true;
+            }
+        }
+        self.buf.move_frequency(shift);
+        if best_m != 0 {
+            self.fft_window(prs_off, 0);
         }
 
         // fine timing from the channel impulse response
@@ -1023,12 +1234,29 @@ impl OfdmDemodulator {
         self.buf.consume(start as usize);
         self.synced = true;
         self.lost_counter = 0;
+        self.off_frames = 0;
         self.frames_synced = 0;
         self.pdp_frames = 0;
         self.pdp_shift = 0;
         self.view_frames = 0;
         sink.sync_state(true, true);
         true
+    }
+
+    /// The window went off the frame while settled (`OFF_FRAME_CIR`): a log line
+    /// at once and then at most once a minute, with how many times.
+    fn note_off_frame(&mut self, null_ratio: f32, cir: f32, timing_error: i32) {
+        self.off_losses += 1;
+        if self.off_logged.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60)) {
+            return;
+        }
+        let since = self.off_logged.map_or(String::new(), |t| format!(" in the last {:.0} s", t.elapsed().as_secs_f32()));
+        log::info!(
+            "frame timing lost with the signal there{since}: {} time(s) (null symbol {null_ratio:.2} of the signal, impulse response peak {cir:.0}x its median, timing error {timing_error} samples); searching the frame again",
+            self.off_losses
+        );
+        self.off_losses = 0;
+        self.off_logged = Some(Instant::now());
     }
 
     /// Position (samples, may be negative) of the strongest path of the
@@ -1075,14 +1303,31 @@ impl OfdmDemodulator {
         }
     }
 
+    /// How far the strongest path lies from the tap at `tau` (part of a sample),
+    /// from the taps beside it.
+    fn peak_fraction(&self, tau: i32) -> f32 {
+        let at = |d: i32| self.cir[(tau + d).rem_euclid(T_U as i32) as usize].norm();
+        let (a, b, c) = (at(-1), at(0), at(1));
+        let curve = a - 2.0 * b + c;
+        if curve < 0.0 {
+            (0.5 * (a - c) / curve).clamp(-0.5, 0.5)
+        } else {
+            0.0
+        }
+    }
+
     /// Window shift (samples, positive = later) with the least intersymbol
     /// interference according to the smoothed power delay profile. A path at
     /// CIR index `a` (window relative) is free of interference for
-    /// 0 <= a <= T_G; outside, its interference grows with the overlap. Among
-    /// equally good positions the smallest shift wins, so a single path keeps
-    /// the window advance.
+    /// 0 <= a <= T_G; outside, its interference grows with the overlap.
     fn best_window_shift(&self, noise: f32) -> Option<i32> {
-        best_window_shift(&self.pdp, noise)
+        best_window_shift(&self.pdp, noise, window_advance() as i32)
+    }
+
+    /// The paths of this frame (`cir`) are where the smoothed power delay
+    /// profile has them.
+    fn paths_in_place(&self) -> bool {
+        paths_in_place(&self.cir, &self.pdp, self.pdp_shift)
     }
 
     /// Strongest tap of `self.cir` relative to the median tap power.
@@ -1167,37 +1412,65 @@ impl OfdmDemodulator {
         // phase reference symbol and timing
         self.fft_window(T_NULL + T_G - adv, 0);
         let mut tau = self.impulse_response_peak();
-        let mut timing_error = tau - adv as i32;
-        // Offset of the frame in the buffer. A big timing jump (lost samples, a
-        // different transmitter of the SFN becoming the strongest) is applied to
-        // this frame right away instead of losing two or three frames.
+        // Offset of the frame in the buffer. A big timing jump (lost samples) is
+        // applied to this frame right away instead of losing two or three frames.
         let mut base: isize = 0;
-        if timing_error.abs() > REALIGN_MIN {
-            // the smoothed power delay profile no longer matches
-            self.pdp_frames = 0;
+        // With a settled power delay profile the window is where all the paths
+        // fit into the guard interval, and the strongest of them may lie
+        // anywhere in it: a jump is a move of the whole profile. Another path
+        // becoming the strongest moves nothing. (Without a clear peak the taps
+        // are noise, and noise is everywhere in a profile of a fade.)
+        let mut profile = self.pdp_frames >= 4 && self.soft_mode >= 3 && smart_timing();
+        let mut expected = if self.frames_synced == 0 { adv as i32 } else { self.peak_tap };
+        let mut timing_error = tau - expected;
+        if profile && timing_error.abs() > REALIGN_MIN && self.cir_peak_ratio() >= time_hold_ratio() && self.paths_in_place() {
+            expected = tau;
+            timing_error = 0;
         }
-        if timing_error.abs() > REALIGN_MIN && timing_error.abs() < (T_U / 2) as i32 - 100 {
+        while timing_error.abs() > REALIGN_MIN {
             let d = timing_error as isize;
-            if !self.buf.fill(src, T_F + T_S + d.max(0) as usize) {
-                return false;
-            }
-            self.fft_window(((T_NULL + T_G - adv) as isize + d) as usize, 0);
-            let tau2 = self.impulse_response_peak();
-            if (tau2 - adv as i32).abs() <= 4 && self.cir_peak_ratio() > 100.0 {
-                log::debug!("timing jump of {d} samples, frame realigned");
-                base = d;
-                tau = tau2;
-                timing_error = tau2 - adv as i32;
-            } else {
+            if timing_error.abs() < (T_U / 2) as i32 - 100 {
+                if !self.buf.fill(src, T_F + T_S + d.max(0) as usize) {
+                    return false;
+                }
+                self.fft_window(((T_NULL + T_G - adv) as isize + d) as usize, 0);
+                let tau2 = self.impulse_response_peak();
+                let found = (tau2 - expected).abs() <= 4 && self.cir_peak_ratio() > 100.0;
+                if found && (!profile || self.paths_in_place()) {
+                    log::debug!("timing jump of {d} samples, frame realigned");
+                    base = d;
+                    tau = tau2;
+                    timing_error = tau2 - expected;
+                    break;
+                }
                 self.fft_window(T_NULL + T_G - adv, 0);
                 self.impulse_response_peak();
             }
+            if !profile || self.cir_peak_ratio() < time_hold_ratio() {
+                break;
+            }
+            // clear paths, but not those of the profile: it starts anew from the strongest
+            profile = false;
+            expected = adv as i32;
+            timing_error = tau - expected;
+        }
+        // (also after a frame without clear paths, where the window stays: what
+        // it puts into the profile would move the window later)
+        if timing_error.abs() > REALIGN_MIN || !profile && base != 0 {
+            self.pdp_frames = 0;
         }
         let at = |x: usize| (x as isize + base) as usize;
+        if self.frames_synced == 0 {
+            self.drift.path = None;
+        }
+        let path = (self.cir_peak_ratio() >= time_hold_ratio()).then(|| tau as f32 + self.peak_fraction(tau));
+        self.drift.step(path, self.moved + base as i32);
+        self.frame.clock = self.drift.clock();
 
         // null symbol level vs signal level, null symbol spectrum (TII, noise
         // floor); skipped when a realignment moved the null symbol out of the buffer
         let null_valid = base >= -((T_NULL - T_U - NOISE_BACK) as isize);
+        let mut null_back = NOISE_BACK;
         if null_valid {
             let s = self.buf.slice(at(T_NULL - T_U - NOISE_BACK), T_U);
             self.null_noise.copy_from_slice(s);
@@ -1206,6 +1479,7 @@ impl OfdmDemodulator {
             // paths and of the symbol before from late ones, where the buffer has it
             let back = null_window_back(&self.cir, adv as i32);
             if back != NOISE_BACK && base >= -((T_NULL - T_U - back) as isize) {
+                null_back = back;
                 let s = self.buf.slice(at(T_NULL - T_U - back), T_U);
                 self.frame.null_fft.copy_from_slice(s);
                 self.fft.process_with_scratch(&mut self.frame.null_fft, &mut self.scratch);
@@ -1215,16 +1489,7 @@ impl OfdmDemodulator {
         }
 
         // fractional frequency offset from the cyclic prefix
-        let mut cp = Complex32::new(0.0, 0.0);
-        for l in 0..L {
-            let s0 = at(T_NULL + l * T_S);
-            let g = self.buf.slice(s0 + T_G / 2, T_G / 2 - adv);
-            let u = self.buf.slice(s0 + T_G / 2 + T_U, T_G / 2 - adv);
-            for (a, b) in g.iter().zip(u.iter()) {
-                cp += a * b.conj();
-            }
-        }
-        let fine_offset = -cp.arg() / (2.0 * PI) * CARRIER_SPACING;
+        let fine_offset = self.prefix_offset((0..L).map(|l| at(T_NULL + l * T_S)));
 
         // noise floor from the null symbol (median of active carriers, TII carriers are a minority)
         let mut noise: Vec<f32> = self.active.iter().map(|&b| self.null_noise[b].norm_sqr()).collect();
@@ -1292,15 +1557,6 @@ impl OfdmDemodulator {
         let fft_symbols = self.prof.fft;
 
         // data symbols
-        let mut spectrum = if want_spectrum {
-            let mut v = vec![0f32; T_U];
-            for (i, s) in self.symbols[0].iter().enumerate() {
-                v[i] += s.norm_sqr();
-            }
-            Some(v)
-        } else {
-            None
-        };
         let mut sig_power = 0f64;
         let mut constellation: Option<Vec<Complex32>> = None;
         // The symbols demodulated: the FIC and the MSC symbols whose bits are
@@ -1334,7 +1590,7 @@ impl OfdmDemodulator {
                 }
                 todo.push((l, full));
             }
-            let t = self.symbols_parallel(&todo, base, adv, dd, want_spectrum, &mut spectrum, &mut constellation, &mut rates);
+            let t = self.symbols_parallel(&todo, base, adv, dd, want_spectrum, &mut constellation, &mut rates);
             (detected, sig_power, fic_c4, fic_abs) = (t.detected, t.sig_power, t.fic_c4, t.fic_abs);
         } else {
             for l in 1..L {
@@ -1395,11 +1651,6 @@ impl OfdmDemodulator {
                     continue;
                 }
                 detected += 1;
-                if let Some(sp) = spectrum.as_mut() {
-                    for (i, s) in ycur.iter().enumerate() {
-                        sp[i] += s.norm_sqr();
-                    }
-                }
                 // differential demodulation, common phase error removal and normalisation
                 let mut sum_abs = 0f32;
                 let mut sum_a2 = 0f32;
@@ -1618,14 +1869,18 @@ impl OfdmDemodulator {
             self.check_drift(self.sro_acc);
         }
         self.update_sro(self.frame.freq_offset_hz);
-        self.frame.spectrum = spectrum.map(|mut v| {
-            let n = L as f32;
-            for x in v.iter_mut() {
-                *x /= n;
+        (self.frame.spectrum, self.frame.null_spectrum) = if want_spectrum {
+            let (mut signal, mut null) = (vec![0f32; T_U], vec![0f32; T_U]);
+            for l in 0..L {
+                self.add_spectrum(at(T_NULL + l * T_S + T_G - adv), &mut signal, 1.0 / L as f32);
             }
-            v
-        });
-        self.frame.null_spectrum = if want_spectrum { Some(self.frame.null_fft.iter().map(|c| c.norm_sqr()).collect()) } else { None };
+            if null_valid {
+                self.add_spectrum(at(T_NULL - T_U - null_back), &mut null, 1.0);
+            }
+            (Some(signal), Some(null))
+        } else {
+            (None, None)
+        };
         self.frame.constellation = constellation;
         self.frame.impulse = if want_spectrum {
             if self.view_frames > 0 && self.view_shift != 0 {
@@ -1673,7 +1928,8 @@ impl OfdmDemodulator {
         // step follows the frame's SNR and stays small, as a fade or echoes beyond
         // the guard interval measure offsets of hundreds of Hz that are not there
         // (and the frames after the fade would then be lost to them).
-        let mut step = 0.4 * fine_offset;
+        // (all of it after the first frame: what the acquisition left)
+        let mut step = if self.frames_synced == 0 { fine_offset } else { 0.4 * fine_offset };
         let settled = self.frames_synced >= TRACK_SETTLE_FRAMES;
         if settled && freq_hold() {
             step = (step * ((self.frame_snr - 2.0) / 8.0).clamp(0.1, 1.0)).clamp(-FREQ_MAX_STEP, FREQ_MAX_STEP);
@@ -1686,13 +1942,33 @@ impl OfdmDemodulator {
         let null_ok = sig_pw > 0.0 && null_pw < 0.5 * sig_pw;
         // (a weak multiplex fills its null symbol with noise, its phase reference
         // symbol still stands out: 1536 carriers summed in the impulse response)
-        let prs_ok = weak_sync() && self.cir_peak_ratio() > SYNC_CIR_RATIO;
+        let ratio = self.cir_peak_ratio();
+        let prs_ok = weak_sync() && ratio > SYNC_CIR_RATIO;
+        // The signal there (the phase reference symbol's window as strong as in
+        // the frames that were fine) but neither a null symbol nor a peak of the
+        // impulse response: the window is off the frame, not in a fade (samples
+        // lost on the way shift the frame by more than a realignment takes).
+        // Searched again after OFF_FRAMES of them instead of 8 frames.
+        let off_frame = off_frame_check()
+            && !null_ok
+            && ratio < OFF_FRAME_CIR
+            && self.good_snr >= OFF_FRAME_SNR
+            && self.sig_avg > 0.0
+            && sig_pw > OFF_FRAME_POWER * self.sig_avg;
+        self.off_frames = if off_frame { self.off_frames + 1 } else { 0 };
+        if null_ok || prs_ok {
+            self.sig_avg = if self.sig_avg <= 0.0 { sig_pw } else { self.sig_avg + (sig_pw - self.sig_avg) * 0.1 };
+            self.good_snr = if self.good_snr == 0.0 { self.frame_snr } else { self.good_snr + (self.frame_snr - self.good_snr) * 0.1 };
+        }
         if !(null_ok || prs_ok) || timing_error.abs() > T_G as i32 {
             self.lost_counter += 1;
         } else {
             self.lost_counter = 0;
         }
-        if self.lost_counter >= 8 {
+        if self.off_frames >= OFF_FRAMES {
+            self.note_off_frame(null_pw / sig_pw.max(1e-30), ratio, timing_error);
+        }
+        if self.lost_counter >= 8 || self.off_frames >= OFF_FRAMES {
             self.synced = false;
             sink.sync_state(false, null_ok);
             self.buf.consume(T_F);
@@ -1702,25 +1978,29 @@ impl OfdmDemodulator {
         // Timing tracking: with a settled power delay profile the window goes to
         // the position with the least intersymbol interference, otherwise it
         // follows the strongest path. Big errors are corrected at once.
-        let track = if coherent && smart_timing() && self.pdp_frames >= 4 && timing_error.abs() <= REALIGN_MIN {
-            self.best_window_shift(self.noise_power).unwrap_or(timing_error)
-        } else {
-            timing_error
-        };
+        let by_profile = coherent && smart_timing() && self.pdp_frames >= 4 && timing_error.abs() <= REALIGN_MIN;
+        let track = if by_profile { self.best_window_shift(self.noise_power).unwrap_or(timing_error) } else { timing_error };
         // (an impulse response without a clear peak, in a fade or under echoes
         // beyond the guard interval, puts its strongest tap anywhere: the window
         // stays where the last clear one was instead of jumping after it)
         let unclear = settled && time_hold() && track.abs() > 16 && self.cir_peak_ratio() < time_hold_ratio();
-        let adj = if unclear {
+        let shift = if unclear {
             0
         } else if track.abs() > 16 {
             track.clamp(-(T_G as i32), T_G as i32)
         } else {
             track.signum() * ((track.abs() + 1) / 2)
         };
+        // and it goes along with the sender's clock: the paths stay on their taps
+        // (the tracking alone lags by up to 24 samples at 60 ppm)
+        let way = self.drift.way() + self.way_rest;
+        self.way_rest = way - way.round();
+        let adj = shift + way.round() as i32;
+        self.moved = adj;
         let consume = (T_F as i64 + base as i64 + adj as i64).max(1) as usize;
-        self.pdp_shift = adj;
-        self.view_shift = adj;
+        self.pdp_shift = shift;
+        self.view_shift = shift;
+        self.peak_tap = if by_profile { tau - shift } else { expected };
         self.buf.consume(consume);
         self.prof.track += t_track.elapsed();
         true
@@ -2087,6 +2367,13 @@ fn freq_hold() -> bool {
     *V.get_or_init(|| std::env::var("MAGICDAB_FREQHOLD").map(|v| v != "0").unwrap_or(true))
 }
 
+/// The input filter (MAGICDAB_LOWPASS=0: without, for comparisons).
+fn input_filter() -> bool {
+    use std::sync::OnceLock;
+    static V: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| std::env::var("MAGICDAB_LOWPASS").map(|v| v != "0").unwrap_or(true))
+}
+
 /// Timing held where the impulse response has no clear peak (MAGICDAB_TIMEHOLD=0: as before).
 fn time_hold() -> bool {
     use std::sync::OnceLock;
@@ -2107,7 +2394,13 @@ fn time_hold_ratio() -> f32 {
     *V.get_or_init(|| std::env::var("MAGICDAB_TIMEHOLD_RATIO").ok().and_then(|v| v.parse().ok()).unwrap_or(TIME_HOLD_RATIO))
 }
 
-/// Scale of LLRs to soft bits.
+/// The window off the frame searched again after OFF_FRAMES (MAGICDAB_OFFFRAME=0:
+/// after 8 frames, for comparisons).
+fn off_frame_check() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("MAGICDAB_OFFFRAME").map(|v| v != "0").unwrap_or(true))
+}
+
 /// Acquisition and synchronisation of multiplexes too weak for a clear null
 /// symbol (MAGICDAB_WEAKSYNC=0: off, for comparisons).
 fn weak_sync() -> bool {
@@ -2116,6 +2409,7 @@ fn weak_sync() -> bool {
     *V.get_or_init(|| std::env::var("MAGICDAB_WEAKSYNC").map(|v| v != "0").unwrap_or(true))
 }
 
+/// Scale of LLRs to soft bits.
 fn soft_gain() -> f32 {
     use std::sync::OnceLock;
     static V: OnceLock<f32> = OnceLock::new();
@@ -2374,6 +2668,18 @@ fn smart_timing() -> bool {
 /// Timing errors (samples) beyond which the current frame is realigned.
 const REALIGN_MIN: i32 = 64;
 
+/// The window off the frame: the impulse response's peak under this many
+/// times its median (noise alone gives about 11, a multiplex at -10 dB SNR
+/// about 150) while the phase reference symbol's window holds at least
+/// OFF_FRAME_POWER of the power of the frames that were fine (a fade takes
+/// the power with it), the SNR of the frames that were fine at least
+/// OFF_FRAME_SNR (a weak multiplex's noise holds the power in a fade: its
+/// frames keep the hold of 8). OFF_FRAMES such frames in a row and it is searched again.
+const OFF_FRAME_CIR: f32 = 20.0;
+const OFF_FRAME_POWER: f32 = 0.7;
+const OFF_FRAME_SNR: f32 = 6.0;
+const OFF_FRAMES: u32 = 2;
+
 /// Coherent detection is used while its fourth power coherence is at least
 /// this multiple of the coherence of differential detection.
 fn coh_margin() -> f32 {
@@ -2442,24 +2748,44 @@ fn null_window_back(cir: &[Complex32], adv: i32) -> usize {
     best[best.len() / 2] as usize
 }
 
+/// The power from which a tap of a power delay profile is a path: 3x the noise
+/// floor (`noise` per carrier, from the null symbol), and well over the median
+/// tap. Most taps hold no path, and what frames with a disturbed phase reference
+/// symbol put on all of them is far over the noise of the null symbol.
+fn path_floor(pdp: &[f32], noise: f32) -> f32 {
+    let mut p = pdp.to_vec();
+    let mid = p.len() / 2;
+    let median = *p.select_nth_unstable_by(mid, |a, b| a.total_cmp(b)).1;
+    (3.0 * K as f32 * noise).max(PATH_OVER_MEDIAN * median)
+}
+
+/// (the taps of one such frame, noise-like, reach 7 times their mean on one in a thousand)
+const PATH_OVER_MEDIAN: f32 = 10.0;
+
 /// The window shift with the least intersymbol interference for a power
 /// delay profile (`pdp`, T_U taps from the start of the FFT window, the second
 /// half meaning negative delays) and the noise power of a tap: the cost of a
 /// shift `s` is the power of the paths outside the guard interval after it,
-/// times how far outside. Paths are the taps above 3x the noise floor.
+/// times how far outside. Paths are the taps above `path_floor`.
+///
+/// Of the equally good shifts the window takes none (0) while the first path
+/// is at least `adv` samples after its start and the last one as far from the
+/// end of the guard interval (less where the paths leave no room for that). A
+/// window that starts too early for no path's sake goes to `adv` before the first.
 ///
 /// The cost is piecewise linear in `s`, so it comes from prefix sums over the
 /// delays (linear time; the sum over the paths for every shift took 15 % of a
 /// Raspberry Pi 3's processor at a good signal, hundreds of paths).
-fn best_window_shift(pdp: &[f32], noise: f32) -> Option<i32> {
+fn best_window_shift(pdp: &[f32], noise: f32, adv: i32) -> Option<i32> {
     let floor = K as f32 * noise;
+    let path = path_floor(pdp, noise);
     let n = pdp.len() as i32;
     let half = n / 2;
     // power and power x delay by delay, delays -half..half
     let mut pw = vec![0f64; n as usize];
     let mut any = false;
     for (i, &p) in pdp.iter().enumerate() {
-        if p > 3.0 * floor {
+        if p > path {
             let a = if i as i32 >= half { i as i32 - n } else { i as i32 };
             pw[(a + half) as usize] += (p - floor) as f64;
             any = true;
@@ -2492,9 +2818,37 @@ fn best_window_shift(pdp: &[f32], noise: f32) -> Option<i32> {
     };
     let costs: Vec<(i32, f64)> = (-g..=g).map(|s| (s, cost(s))).collect();
     let min = costs.iter().map(|c| c.1).fold(f64::INFINITY, f64::min);
-    // smallest shift within a tolerance (all power overlapping by one sample,
-    // about -33 dB of interference) of the best position
-    costs.iter().filter(|c| c.1 <= min + total).min_by_key(|c| c.0.abs()).map(|c| c.0)
+    // the shifts within a tolerance (all power overlapping by one sample, about
+    // -33 dB of interference) of the best position: neighbours, the cost is convex
+    let good = |c: &&(i32, f64)| c.1 <= min + total;
+    let first = costs.iter().find(good)?.0;
+    let last = costs.iter().rev().find(good)?.0;
+    let margin = adv.min((last - first) / 2);
+    let (low, high) = (first + margin, last - margin);
+    Some(if high > REALIGN_MIN { high } else { 0.clamp(low, high) })
+}
+
+/// Whether the strong paths of a frame's impulse response (`cir`) are where
+/// the smoothed power delay profile `pdp` has them, the window having moved by
+/// `shift` samples since: most of the power within 20 dB of the strongest tap
+/// lies on taps that are as strong in the profile, or next to them.
+fn paths_in_place(cir: &[Complex32], pdp: &[f32], shift: i32) -> bool {
+    const NEAR: i32 = 4;
+    let n = pdp.len() as i32;
+    let known = 0.01 * pdp.iter().cloned().fold(0.0, f32::max);
+    let strong = 0.01 * cir.iter().map(|v| v.norm_sqr()).fold(0.0, f32::max);
+    let (mut all, mut there) = (0f32, 0f32);
+    for (i, v) in cir.iter().enumerate() {
+        let p = v.norm_sqr();
+        if p > strong {
+            all += p;
+            let at = i as i32 + shift;
+            if (-NEAR..=NEAR).any(|k| pdp[(at + k).rem_euclid(n) as usize] > known) {
+                there += p;
+            }
+        }
+    }
+    all > 0.0 && there > 0.6 * all
 }
 
 #[cfg(test)]
@@ -2621,12 +2975,13 @@ mod window_tests {
     }
 
     // the version of before (a sum over the paths for every shift), as it was
-    fn old_shift(pdp: &[f32], noise: f32) -> Option<i32> {
+    fn slow_shift(pdp: &[f32], noise: f32, adv: i32) -> Option<i32> {
         let floor = K as f32 * noise;
+        let path = path_floor(pdp, noise);
         let paths: Vec<(i32, f32)> = pdp
             .iter()
             .enumerate()
-            .filter(|(_, &p)| p > 3.0 * floor)
+            .filter(|(_, &p)| p > path)
             .map(|(i, &p)| (if i >= T_U / 2 { i as i32 - T_U as i32 } else { i as i32 }, p - floor))
             .collect();
         if paths.is_empty() {
@@ -2651,13 +3006,99 @@ mod window_tests {
         let total: f32 = paths.iter().map(|p| p.1).sum();
         let costs: Vec<(i32, f32)> = (-(T_G as i32)..=(T_G as i32)).map(|s| (s, cost(s))).collect();
         let min = costs.iter().map(|c| c.1).fold(f32::INFINITY, f32::min);
-        // smallest shift within a tolerance (all power overlapping by one sample,
+        // the shifts within a tolerance (all power overlapping by one sample,
         // about -33 dB of interference) of the best position
-        costs.iter().filter(|c| c.1 <= min + total).min_by_key(|c| c.0.abs()).map(|c| c.0)
+        let good: Vec<i32> = costs.iter().filter(|c| c.1 <= min + total).map(|c| c.0).collect();
+        let (first, last) = (good[0], good[good.len() - 1]);
+        assert_eq!(good.len() as i32, last - first + 1, "neighbours");
+        let margin = adv.min((last - first) / 2);
+        Some(if last - margin > REALIGN_MIN { last - margin } else { 0.clamp(first + margin, last - margin) })
+    }
+
+    /// A profile of these paths (tap from the window's start, power).
+    fn profile(paths: &[(i32, f32)]) -> Vec<f32> {
+        let mut p = vec![0f32; T_U];
+        for &(a, v) in paths {
+            p[a.rem_euclid(T_U as i32) as usize] += v;
+        }
+        p
     }
 
     #[test]
-    fn the_window_shift_is_the_one_of_before() {
+    fn the_window_takes_in_all_the_paths() {
+        let shift = |paths: &[(i32, f32)]| best_window_shift(&profile(paths), 1e-6, 48).unwrap();
+        // one path: left alone around the advance, followed when it walks off
+        assert_eq!(shift(&[(48, 1.0)]), 0);
+        assert_eq!(shift(&[(100, 1.0)]), 0);
+        assert!((shift(&[(20, 1.0)]) + 28).abs() <= 1);
+        assert!((shift(&[(200, 1.0)]) - 152).abs() <= 1);
+        // the strongest the last to come, the others up to 380 samples before it
+        let late = [(48, 1.0), (-300, 0.3), (-332, 0.1)];
+        let s = shift(&late);
+        assert!(late.iter().all(|&(a, _)| (0..=T_G as i32).contains(&(a - s))), "{s}");
+        // and there it stays
+        let there: Vec<(i32, f32)> = late.iter().map(|&(a, v)| (a - s, v)).collect();
+        assert_eq!(shift(&there), 0);
+    }
+
+    /// The clock comes from the frames with a clear path, whatever the others
+    /// and a change of the strongest path say.
+    #[test]
+    fn the_clock_is_measured_from_the_clear_frames() {
+        let mut d = Drift::default();
+        assert_eq!(d.clock(), 0.0);
+        let ppm = 60.0f64;
+        let way = -ppm * 1e-6 * T_F as f64;
+        let (mut at, mut window) = (48.0f64, 0i32);
+        for f in 0..300 {
+            // (the window follows by whole samples every frame, late)
+            let moved = if f == 0 { 0 } else { (at.round() as i32 - window - 48).clamp(-20, 20) };
+            window += moved;
+            let other = if f / 50 % 2 == 1 { 130.0 } else { 0.0 };
+            let path = if (100..180).contains(&f) { None } else { Some((at + other - window as f64) as f32) };
+            d.step(path, moved);
+            at += way;
+        }
+        assert!((d.clock() as f64 * 1e6 - ppm).abs() < 0.5, "{} ppm", d.clock() * 1e6);
+    }
+
+    /// Frames with a disturbed phase reference symbol put noise far over that
+    /// of the null symbol on every tap: the window stays at the one path, near
+    /// its start as near the end of the guard interval.
+    #[test]
+    fn noise_on_every_tap_moves_no_window() {
+        let mut x = 4711u32;
+        let mut rnd = || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            (x as f32 + 1.0) / (u32::MAX as f32 + 2.0)
+        };
+        for level in [1e-4f32, 1e-3, 1e-2] {
+            for at in [48, 200, 460] {
+                let mut pdp: Vec<f32> = (0..T_U).map(|_| level * (0..8).map(|_| -rnd().ln()).sum::<f32>() / 8.0).collect();
+                pdp[at as usize] += 1.0;
+                let want = best_window_shift(&profile(&[(at, 1.0)]), 1e-9, 48);
+                assert_eq!(best_window_shift(&pdp, 1e-9, 48), want, "noise {level}, path at {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_jump_moves_every_path_and_another_strongest_path_none() {
+        let paths = [(60, 0.5), (200, 1.0), (430, 0.6)];
+        let pdp = profile(&paths);
+        let cir = |paths: &[(i32, f32)]| -> Vec<Complex32> { profile(paths).iter().map(|p| Complex32::new(p.sqrt(), 0.0)).collect() };
+        assert!(paths_in_place(&cir(&paths), &pdp, 0));
+        assert!(paths_in_place(&cir(&[(60, 1.0), (200, 0.4), (430, 0.6)]), &pdp, 0));
+        assert!(paths_in_place(&cir(&[(50, 0.5), (190, 1.0), (420, 0.6)]), &pdp, 10));
+        // (one of the moved paths on the place of another)
+        assert!(!paths_in_place(&cir(&[(200, 0.5), (340, 1.0), (570, 0.6)]), &pdp, 0));
+        assert!(!paths_in_place(&cir(&[(500, 0.5), (640, 1.0), (870, 0.6)]), &pdp, 0));
+    }
+
+    #[test]
+    fn the_window_shift_is_the_one_of_the_sum_over_the_paths() {
         // pseudo-random profiles: a few strong paths (pre-echoes, echoes beyond
         // the guard interval), a noise floor
         let mut x = 12345u32;
@@ -2680,7 +3121,7 @@ mod window_tests {
                 // an empty profile now and then
                 pdp.iter_mut().for_each(|p| *p = floor);
             }
-            assert_eq!(best_window_shift(&pdp, noise), old_shift(&pdp, noise), "case {case}");
+            assert_eq!(best_window_shift(&pdp, noise, 48), slow_shift(&pdp, noise, 48), "case {case}");
         }
     }
 }
@@ -2882,6 +3323,64 @@ mod parallel_tests {
         (bits, d.coherent_symbols, d.differential_symbols)
     }
 
+    /// What the frames of a run show: the SNR of each frame's null symbol, and
+    /// the losses of synchronisation (with the frame count when each came).
+    #[derive(Default)]
+    struct Watch {
+        null_db: Vec<f32>,
+        losses: Vec<usize>,
+    }
+
+    impl FrameSink for Watch {
+        fn frame(&mut self, frame: &Frame) {
+            self.null_db.push(frame.null_db);
+        }
+        fn sync_state(&mut self, synced: bool, _signal: bool) {
+            if !synced {
+                self.losses.push(self.null_db.len());
+            }
+        }
+    }
+
+    fn watch(samples: Vec<Complex32>) -> Watch {
+        let mut d = OfdmDemodulator::new();
+        d.threads = 1;
+        let mut w = Watch::default();
+        d.run(&mut Samples(samples, 0), &mut w, &AtomicBool::new(false));
+        w
+    }
+
+    /// Samples lost on the way put the window off the frame with the signal
+    /// still there: searched again after two frames, not eight. A fade of a few
+    /// frames (the signal gone, the noise there) keeps the synchronisation.
+    #[test]
+    fn a_window_off_the_frame_is_searched_again_at_once() {
+        // (noise added after the cut or the fade: a fade takes the signal, not the noise)
+        let noisy = |mut v: Vec<Complex32>| {
+            let mut seed = 0x2545_f491_4f6c_dd1du64;
+            for s in v.iter_mut() {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let a = ((seed >> 40) as f32 / (1u32 << 24) as f32 - 0.5) * 0.3;
+                let b = ((seed >> 16 & 0xff_ffff) as f32 / (1u32 << 24) as f32 - 0.5) * 0.3;
+                *s += Complex32::new(a, b);
+            }
+            v
+        };
+        let clean = signal(40, 0.0);
+        let mut lost = clean.clone();
+        lost.drain(20 * T_F + 30_000..20 * T_F + 35_000);
+        let w = watch(noisy(lost));
+        let bad = w.null_db.iter().skip(15).filter(|&&db| db < 3.0).count();
+        assert!(!w.losses.is_empty(), "the loss of the frame not noticed");
+        assert!(bad <= 3, "frames off the frame: {bad} ({:?})", w.null_db);
+        let mut faded = clean;
+        for s in &mut faded[20 * T_F..24 * T_F] {
+            *s *= 0.03;
+        }
+        let w = watch(noisy(faded));
+        assert!(w.losses.is_empty(), "a fade of four frames lost the synchronisation at {:?}", w.losses);
+    }
+
     #[test]
     fn several_threads_give_the_soft_bits_of_one() {
         // clean (differential detection of the symbols wins) and noisy (coherent)
@@ -2902,6 +3401,137 @@ mod parallel_tests {
                     }
                 }
             }
+        }
+    }
+
+    /// The signal over several paths: delay in samples, amplitude, and the
+    /// amplitude from half of the signal on.
+    fn over_paths(clean: &[Complex32], paths: &[(usize, f32, f32)]) -> Vec<Complex32> {
+        let mut out = vec![Complex32::new(0.0, 0.0); clean.len()];
+        for (n, &(d, before, after)) in paths.iter().enumerate() {
+            let turn = Complex32::from_polar(1.0, n as f32 * 1.1);
+            for i in d..clean.len() {
+                out[i] += clean[i - d] * turn * if i < clean.len() / 2 { before } else { after };
+            }
+        }
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        for s in out.iter_mut() {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let n = |r: u64| ((r & 0xff_ffff) as f32 / (1u32 << 24) as f32 - 0.5) * 0.05;
+            *s += Complex32::new(n(seed >> 40), n(seed >> 16));
+        }
+        out
+    }
+
+    #[derive(Default)]
+    struct Mer(Vec<f32>);
+
+    impl FrameSink for Mer {
+        fn frame(&mut self, frame: &Frame) {
+            self.0.push(frame.mer_db);
+        }
+        fn sync_state(&mut self, _synced: bool, _signal: bool) {}
+    }
+
+    fn mer_of(samples: Vec<Complex32>) -> Vec<f32> {
+        let mut d = OfdmDemodulator::new();
+        d.threads = 1;
+        let mut m = Mer::default();
+        d.run(&mut Samples(samples, 0), &mut m, &AtomicBool::new(false));
+        m.0
+    }
+
+    /// A single frequency network inside the guard interval whose strongest
+    /// transmitter is the last to come: the window takes in the earlier ones,
+    /// also when another becomes the strongest and after lost samples.
+    #[test]
+    fn a_network_with_a_late_strongest_path_is_received_without_interference() {
+        let clean = signal(40, 0.0);
+        let one = mer_of(over_paths(&clean, &[(0, 1.0, 1.0)]));
+        let good = one[10..].iter().cloned().fold(f32::INFINITY, f32::min) - 4.0;
+        let check = |what: &str, mer: &[f32], bad_allowed: usize| {
+            assert!(mer.len() >= 30, "{what}: {} frames", mer.len());
+            let bad = mer[8..].iter().filter(|&&m| m < good).count();
+            assert!(bad <= bad_allowed, "{what}: {bad} frames under {good:.1} dB: {mer:.1?}");
+        };
+        let late = [(0, 0.4, 0.4), (150, 0.8, 0.8), (400, 1.0, 1.0)];
+        check("late", &mer_of(over_paths(&clean, &late)), 0);
+        let swap = [(0, 0.4, 1.0), (150, 0.8, 0.8), (400, 1.0, 0.4)];
+        check("swap", &mer_of(over_paths(&clean, &swap)), 1);
+        let mut lost = over_paths(&clean, &late);
+        lost.drain(20 * T_F + 30_000..20 * T_F + 30_700);
+        check("lost samples", &mer_of(lost), 2);
+    }
+
+    /// `samples` with their frequency `hz` higher.
+    fn shifted(samples: &[Complex32], hz: f64) -> Vec<Complex32> {
+        let turn = |i: usize| (std::f64::consts::TAU * (i as f64 * hz / SAMPLE_RATE as f64).fract()) as f32;
+        samples.iter().enumerate().map(|(i, s)| s * Complex32::from_polar(1.0, turn(i))).collect()
+    }
+
+    #[test]
+    fn the_input_filter_passes_the_multiplex_and_stops_its_neighbours() {
+        let gain_db = |khz: f64| {
+            let tone = shifted(&vec![Complex32::new(1.0, 0.0); 3000 + LOW_PASS_HISTORY], khz * 1000.0);
+            let mut out = vec![Complex32::new(0.0, 0.0); 3000];
+            low_pass(&tone, &mut out);
+            10.0 * (out.iter().map(|v| v.norm_sqr()).sum::<f32>() / 3000.0).log10()
+        };
+        for khz in [0.0, 1.0, 200.0, 500.0, 700.0, 768.0] {
+            assert!(gain_db(khz).abs() < 0.1 && gain_db(-khz).abs() < 0.1, "{khz} kHz: {} dB", gain_db(khz));
+        }
+        for khz in [944.0, 960.0, 1000.0, 1023.0] {
+            assert!(gain_db(khz) < -55.0 && gain_db(-khz) < -55.0, "{khz} kHz: {} dB", gain_db(khz));
+        }
+    }
+
+    /// The edge of a neighbouring multiplex 30 dB over the one received.
+    #[test]
+    fn a_strong_neighbour_leaves_the_multiplex_alone() {
+        let mut samples = over_paths(&signal(20, 0.0), &[(0, 1.0, 1.0)]);
+        let alone = mer_of(samples.clone());
+        // (tones between 944 and 1020 kHz on both sides, no carriers of the FFT)
+        const TONES: usize = 40;
+        let power = samples.iter().map(|s| s.norm_sqr()).sum::<f32>() / samples.len() as f32;
+        let amplitude = (power * 1000.0 / TONES as f32).sqrt();
+        for n in 0..TONES {
+            let khz = 944.0 + 76.0 * (n as f64 * 0.618).fract();
+            let tone = vec![Complex32::from_polar(amplitude, n as f32 * 2.4); samples.len()];
+            for (s, t) in samples.iter_mut().zip(shifted(&tone, khz * if n % 2 == 0 { 1000.0 } else { -1000.0 })) {
+                *s += t;
+            }
+        }
+        let mer = mer_of(samples.clone());
+        assert!(mer.len() == alone.len(), "{} frames of {}", mer.len(), alone.len());
+        assert!(mer.iter().zip(&alone).all(|(m, a)| *m > a - 3.0), "{mer:.1?} against {alone:.1?}");
+        // the spectrum shown has the neighbour in it
+        struct Shown(Vec<Vec<f32>>);
+        impl FrameSink for Shown {
+            fn frame(&mut self, frame: &Frame) {
+                self.0.extend(frame.spectrum.clone());
+            }
+            fn sync_state(&mut self, _synced: bool, _signal: bool) {}
+        }
+        let mut d = OfdmDemodulator::new();
+        d.spectrum_requested.store(true, Ordering::Relaxed);
+        let mut shown = Shown(Vec::new());
+        d.run(&mut Samples(samples, 0), &mut shown, &AtomicBool::new(false));
+        assert!(shown.0.len() == alone.len(), "{} spectra", shown.0.len());
+        for v in &shown.0 {
+            let (inside, beside) = (v[1..=768].iter().sum::<f32>(), v[940..1024].iter().sum::<f32>());
+            assert!(beside > 100.0 * inside, "beside {beside}, inside {inside}");
+        }
+    }
+
+    /// No frame is lost to the frequency offset, however far from a carrier.
+    #[test]
+    fn the_first_frame_is_received_at_every_frequency_offset() {
+        let clean = signal(8, 0.05);
+        let good = mer_of(clean.clone());
+        for hz in [130.0, 300.0, 450.0, 499.0, 500.0, 501.0, 550.0, -500.0, -870.0, 1500.0, 20_480.0, -34_500.0] {
+            let mer = mer_of(shifted(&clean, hz));
+            assert!(mer.len() + 1 >= good.len(), "{hz} Hz: {} frames of {}", mer.len(), good.len());
+            assert!(mer.iter().all(|m| *m > good[0] - 2.0), "{hz} Hz: {mer:.1?} against {good:.1?}");
         }
     }
 }

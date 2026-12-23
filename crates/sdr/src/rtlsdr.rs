@@ -299,6 +299,61 @@ struct Shared {
     /// memory (Raspberry Pi), where every single byte read is slow.
     raw: Mutex<Vec<u8>>,
     level: Level,
+    /// Samples the USB stream brought against the time (`RateWatch`).
+    rate: Mutex<RateWatch>,
+}
+
+/// Samples lost on USB, before anything of ours sees them: the stick's buffer
+/// runs over when the read loop is held up (a busy computer, a virtual
+/// machine's processor taken away, a weak USB port), and librtlsdr says
+/// nothing. The samples counted against the time tell it: a frame of DAB
+/// moved by the loss is lost to the receiver until it finds the frame again.
+#[derive(Default)]
+struct RateWatch {
+    since: Option<std::time::Instant>,
+    samples: u64,
+    logged: Option<std::time::Instant>,
+}
+
+/// The window the samples are counted over, and the share missing (with at
+/// least 10 ms of them) that is logged: the USB buffers come in 16 ms, a
+/// clock is off by tens of ppm.
+const RATE_WINDOW_S: f64 = 10.0;
+const RATE_MISSING: f64 = 0.005;
+
+/// The share of the samples of `seconds` at SAMPLE_RATE missing from `samples`.
+fn missing_share(seconds: f64, samples: u64) -> f64 {
+    let expected = seconds * SAMPLE_RATE as f64;
+    if expected <= 0.0 {
+        return 0.0;
+    }
+    ((expected - samples as f64) / expected).max(0.0)
+}
+
+impl RateWatch {
+    fn count(&mut self, samples: u64) {
+        let Some(since) = self.since else {
+            // (from the first buffer on: the stream's start is not a loss)
+            self.since = Some(std::time::Instant::now());
+            return;
+        };
+        self.samples += samples;
+        let secs = since.elapsed().as_secs_f64();
+        if secs < RATE_WINDOW_S {
+            return;
+        }
+        let share = missing_share(secs, self.samples);
+        let missing_ms = share * secs * 1000.0;
+        if share >= RATE_MISSING && missing_ms >= 10.0 && self.logged.is_none_or(|t| t.elapsed().as_secs() >= 60) {
+            self.logged = Some(std::time::Instant::now());
+            log::warn!(
+                "RTL-SDR: {:.1} % of the samples missing in the last {secs:.0} s (about {missing_ms:.0} ms): the USB stream lost data (a busy computer or USB port)",
+                share * 100.0
+            );
+        }
+        self.since = Some(std::time::Instant::now());
+        self.samples = 0;
+    }
 }
 
 impl Shared {
@@ -443,6 +498,7 @@ unsafe extern "C" fn read_cb(buf: *mut u8, len: u32, ctx: *mut c_void) {
     raw.clear();
     raw.extend_from_slice(std::slice::from_raw_parts(buf, len as usize));
     let data: &[u8] = &raw;
+    sh.rate.lock().unwrap().count(len as u64 / 2);
     {
         let mut samples = sh.samples.lock().unwrap();
         convert_u8(data, &mut samples);
@@ -643,6 +699,7 @@ impl InputDevice for RtlSdr {
             samples: Mutex::new(Vec::new()),
             raw: Mutex::new(Vec::new()),
             level: Level::default(),
+            rate: Mutex::new(RateWatch::default()),
         });
         self.shared = Some(shared.clone());
         self.frequency = frequency;
@@ -781,6 +838,17 @@ impl Drop for RtlSdr {
 
 #[cfg(test)]
 mod tests {
+
+    /// The share of samples missing against the time: none when they all
+    /// came (or more, a clock a little fast), 1.6 % for 16 ms in a second.
+    #[test]
+    fn samples_missing_against_the_time() {
+        assert_eq!(super::missing_share(10.0, 20_480_000), 0.0);
+        assert_eq!(super::missing_share(10.0, 20_490_000), 0.0);
+        let s = super::missing_share(1.0, 2_048_000 - 32_768);
+        assert!((s - 0.016).abs() < 1e-6, "{s}");
+    }
+
     use super::{model_of, v4_unknown_to_library};
 
     #[test]
