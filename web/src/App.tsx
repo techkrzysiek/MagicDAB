@@ -44,6 +44,7 @@ import { Shortcuts } from './components/Shortcuts'
 import { SetupWizard } from './components/SetupWizard'
 import { PrivateGate } from './components/PrivateGate'
 import { StillHere } from './components/StillHere'
+import Tooltips from './components/Tooltips'
 import type { Signal } from './types'
 
 function useThemeEffect() {
@@ -851,6 +852,7 @@ export default function App() {
       <div className="app">
         <PrivateGate />
         <Notices />
+        <Tooltips />
       </div>
     )
   }
@@ -920,6 +922,7 @@ export default function App() {
       <Shortcuts />
       <SetupWizard />
       <StillHere />
+      <Tooltips />
     </div>
   )
 }

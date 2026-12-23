@@ -10,7 +10,7 @@ import { startRecording, stopRecording } from '../audio/recorder'
 import { player } from '../audio/player'
 import { pageCodec } from '../audio/speaker'
 import { useEffect, useRef } from 'react'
-import { ageShort, ANNOUNCEMENT_TYPES, announcementsFor, announcementSource, audioCoding, channelOrder, componentLabel, dateTime, dlsKey, ensembleEntry, ensembleLabel, findService, fmMhz, fullSid, hex, mhz, playingService, secondaries, slideInfo, whenShort } from '../util'
+import { ageShort, ANNOUNCEMENT_TYPES, announcementsFor, announcementSource, channelOrder, componentLabel, dateTime, dlsKey, ensembleEntry, ensembleLabel, findService, fmMhz, fullSid, hex, mhz, playingService, secondaries, slideInfo, whenShort } from '../util'
 import type { Announcement } from '../util'
 import { announcementBack, goBack, listenToAnnouncement } from '../announcements'
 import type { Service, Linking, LinkInfo, EnsembleEntry } from '../types'
@@ -471,7 +471,6 @@ function ServicePanel({ svc }: { svc?: Service }) {
       }),
   ]
   const stereo = fmt ? (fmt.stereo ? 'STEREO' : 'MONO') : null
-  const coding = fmt?.sampleRate ? audioCoding(fmt) : undefined
   const hasLinking = svc.linking.links.length > 0 || svc.linking.frequencies.length > 0 || svc.linking.ensembles.length > 0
   // (in a box like the DLS, with an icon of its own: the tags of the text)
   const dlPlus = fields.some(([, v]) => v) && (
@@ -518,8 +517,8 @@ function ServicePanel({ svc }: { svc?: Service }) {
         </span>
         {svc.bitrate ? <span className="badge">{svc.bitrate} kbps</span> : null}
         {stereo && <span className="badge">{stereo}</span>}
-        <span className="badge" title={coding}>{codecLabel(fmt?.codec ?? svc.codec, fmt?.sbr, fmt?.ps)}</span>
-        {fmt?.sampleRate ? <span className="badge" title={`${t('sample_rate')}: ${coding}`}>{fmt.sampleRate / 1000} kHz</span> : null}
+        <span className="badge">{codecLabel(fmt?.codec ?? svc.codec, fmt?.sbr, fmt?.ps)}</span>
+        {fmt?.sampleRate ? <span className="badge">{fmt.sampleRate / 1000} kHz</span> : null}
         {svc.protection && <span className="badge">{svc.protection}</span>}
         {svc.ca && <span className="badge warn">CA</span>}
         {linkFm && (

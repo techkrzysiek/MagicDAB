@@ -1041,6 +1041,38 @@ input[type='range'] {
   transform: rotate(45deg);
 }
 
+/* the card of a `title` (Tooltips.tsx): over everything, placed by the script */
+.tip-pop.tip-title {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 6000;
+  max-width: min(340px, calc(100vw - 16px));
+  /* (some titles have lines) */
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  animation: tip-in 0.14s ease;
+}
+
+.tip-pop.tip-title::before {
+  left: var(--arrow, 9px);
+}
+
+.tip-pop.tip-title.above::before {
+  top: auto;
+  bottom: -6px;
+  transform: rotate(225deg);
+}
+
+@keyframes tip-in {
+  from {
+    opacity: 0;
+  }
+}
+
 .tip-anchor:hover .tip-pop,
 .tip-anchor:focus-within .tip-pop {
   opacity: 1;
@@ -3514,6 +3546,38 @@ table.table {
   text-align: center;
 }
 
+/* the names on the maps, as our other cards */
+.leaflet-container .leaflet-tooltip {
+  padding: 8px 11px;
+  background: var(--tip-bg, var(--bg-light));
+  color: var(--text);
+  border: 1px solid var(--divider-soft);
+  border-radius: 10px;
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.28), var(--shadow);
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.leaflet-container .leaflet-tooltip-top::before {
+  border-top-color: var(--tip-bg, var(--bg-light));
+}
+
+.leaflet-container .leaflet-tooltip-bottom::before {
+  border-bottom-color: var(--tip-bg, var(--bg-light));
+}
+
+.leaflet-container .leaflet-tooltip-left::before {
+  border-left-color: var(--tip-bg, var(--bg-light));
+}
+
+.leaflet-container .leaflet-tooltip-right::before {
+  border-right-color: var(--tip-bg, var(--bg-light));
+}
+
+:root[data-bg] .leaflet-container {
+  --tip-bg: var(--bg-light-solid);
+}
+
 .leaflet-container {
   background: var(--bg-dark);
   font: inherit;
@@ -3951,6 +4015,11 @@ table.table {
   .badges {
     flex-wrap: nowrap;
     overflow-x: auto;
+  }
+  /* (their card opens under them: a row that scrolls would cut it) */
+  .badges.tip-anchor {
+    flex-wrap: wrap;
+    overflow-x: visible;
   }
   .statusbar {
     display: flex;
