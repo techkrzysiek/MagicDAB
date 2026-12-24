@@ -48,6 +48,7 @@ mod sichanges;
 mod speaker;
 mod spi;
 mod sysstats;
+mod telegram;
 mod tunnel;
 mod txdb;
 mod txremote;

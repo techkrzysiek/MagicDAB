@@ -285,6 +285,14 @@ impl Radio {
                 self.notice(client, "error", "webhook_invalid");
             }
         }
+        // (nor the tokens of the bots: telegram::chats_from)
+        if let Some(Value::Array(list)) = s.get("telegramChats") {
+            let (chats, invalid) = crate::telegram::chats_from(list, &self.settings.telegram_chats);
+            self.settings.telegram_chats = chats;
+            if invalid {
+                self.notice(client, "error", "telegram_invalid");
+            }
+        }
         if let Some(v) = s.get("tunnel") {
             if let Ok(mut t) = serde_json::from_value::<crate::tunnel::TunnelConfig>(v.clone()) {
                 // (the interface never has the token: an empty one keeps it, also
@@ -466,5 +474,21 @@ impl Radio {
             _ => "settings_saved",
         };
         self.notice(client, "info", message);
+    }
+
+    /// Telegram groups that became supergroups get their new numbers
+    /// (telegram::take_moved).
+    pub(super) fn telegram_moved(&mut self) {
+        let moved = crate::telegram::take_moved();
+        if moved.is_empty() {
+            return;
+        }
+        for (old, new) in moved {
+            for c in self.settings.telegram_chats.iter_mut().filter(|c| c.chat == old) {
+                c.chat = new.clone();
+            }
+        }
+        self.settings_dirty = true;
+        self.hub.broadcast(text(&self.settings_json()), |c| c.admin);
     }
 }

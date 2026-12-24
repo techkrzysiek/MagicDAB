@@ -412,8 +412,8 @@ function ServicePanel({ svc }: { svc?: Service }) {
   const weakSignal = useStore((s) => !!s.signal && (s.signal.fibErrorRate > 0.01 || (s.signal.ficBer ?? 0) > 0.05))
   // the sub-channel comes (about 4 s of it), not one audio unit decoded
   const st = data?.stats
-  // a second multiplex on the channel: what explains the silence (not the
-  // broadcaster's encoder, not a weak signal)
+  // a second multiplex on the channel, or a strong signal damaged as by one:
+  // what explains the silence (not the broadcaster's encoder, not a weak signal)
   const cochannel = useStore((s) => s.signal?.cochannel ?? EMPTY)
   const mixed = useStore((s) => !!s.signal?.interference) || cochannel.length > 0
   const noAudio = !!st && st.frames > 160 && st.auOk + st.auErrors === 0 && !weakSignal && !mixed
@@ -528,10 +528,10 @@ function ServicePanel({ svc }: { svc?: Service }) {
         )}
       </div>
       {svc && linkInfo?.sid === svc.sid && <LinkRow info={linkInfo} />}
-      {/* (their EIds in brackets: one known only, the other one unknown) */}
+      {/* (a second multiplex is told of only with its EId known, both in brackets) */}
       {mixed && (
         <div className="banner">
-          {t('svc_cochannel').replace('{e}', cochannel.length ? ` (${cochannel.join(', ')}${cochannel.length === 1 ? ', ?' : ''})` : '')}
+          {cochannel.length > 1 ? t('svc_cochannel').replace('{e}', ` (${cochannel.join(', ')})`) : t('svc_damaged')}
         </div>
       )}
       {noAudio && <div className="banner">{t('svc_no_audio')}</div>}

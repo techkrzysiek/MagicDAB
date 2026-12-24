@@ -6786,23 +6786,30 @@ kbd + kbd {
   flex: 1;
 }
 
-/* Discord webhooks: the address takes the room, the language its name;
-   on a phone the address on a line of its own */
-.set-card .hook-row input[type='password'] {
-  flex: 1;
-  min-width: 0;
-}
-
+/* Discord webhooks and Telegram chats: the address (the token) takes the
+   room, the language its name; on a phone the fields on lines of their own */
 .set-card .hook-row select {
   width: auto;
+}
+
+.set-card .hook-row input.hook-chat {
+  flex: 0 1 220px;
 }
 
 @media (max-width: 760px) {
   .set-card .hook-row {
     flex-wrap: wrap;
   }
-  .set-card .hook-row input[type='password'] {
-    flex-basis: 100%;
+  .set-card .hook-row + .hook-row {
+    margin-top: 6px;
+    padding-top: 12px;
+    border-top: 1px solid var(--divider-soft);
+  }
+  .set-card .hook-row input[type='text'] {
+    flex: 1 1 100%;
+  }
+  .set-card .hook-row select {
+    flex: 1;
   }
 }
 

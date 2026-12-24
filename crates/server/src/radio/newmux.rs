@@ -1,11 +1,11 @@
 //! The first minute of a multiplex never heard here (changes.rs: ensembleNew):
 //! its signal and its transmitters by TII are gathered while the receiver
 //! stays on it (the band scan waits, as for a DX recording), then the report
-//! goes with its event: into the Discord message posted at once, to the web
-//! clients and into the change log.
+//! goes with its event: into the messages posted at once (Discord, Telegram),
+//! to the web clients and into the change log.
 
 use super::*;
-use crate::changes::{ChangeEvent, DiscordMsgs, Report, ReportTx};
+use crate::changes::{ChangeEvent, Msg, Report, ReportTx};
 
 /// How long a new multiplex is listened to for its report.
 const WINDOW: Duration = Duration::from_secs(60);
@@ -32,13 +32,13 @@ pub struct Probe {
     /// TII code -> sum of its levels, seconds it was there, sum and count of its own SNR.
     tii: HashMap<(u8, u8), (f32, u32, f32, u32)>,
     recording: Option<String>,
-    /// Its messages, one per webhook.
-    discord: DiscordMsgs,
+    /// Its messages, one per webhook and chat.
+    posted: Vec<Msg>,
 }
 
 impl Radio {
     /// From observe_changes: a new multiplex is listened to for its report.
-    pub(super) fn newmux_start(&mut self, ev: &ChangeEvent, discord: DiscordMsgs) {
+    pub(super) fn newmux_start(&mut self, ev: &ChangeEvent, posted: Vec<Msg>) {
         let Some(eid) = self.ensemble.eid else { return };
         // (another one before: its report goes with what it has)
         self.newmux_finish("retuned");
@@ -58,7 +58,7 @@ impl Radio {
             fib_sum: 0.0,
             tii: HashMap::new(),
             recording: self.dxrec_file(&ev.channel),
-            discord,
+            posted,
         });
         // (a band scan waits for the report: the pages say so, with the time left)
         if self.scan.is_some() {
@@ -185,6 +185,6 @@ impl Radio {
         self.server_map.send_changes([&ev]);
         // (the address on the map, else of the tunnel: for the link to the recording)
         let base = crate::servermap::Target::from_settings(&self.settings).url;
-        changes::discord_report_all(&changes::Hook::all(&self.settings), base.as_deref(), &ev, &p.discord);
+        changes::report_all(&changes::Hook::all(&self.settings), base.as_deref(), &ev, &p.posted);
     }
 }

@@ -1,9 +1,10 @@
 //! Change tracking of received ensembles ("mux diff"): every stable reception
 //! of an ensemble is compared with the previous one and the differences are
 //! logged (data/changes.jsonl), offered to the web clients and optionally
-//! posted to a Discord webhook (those of a multiplex together, 5 minutes
-//! after the first of them).
+//! posted to Discord webhooks and Telegram chats (those of a multiplex
+//! together, 5 minutes after the first of them).
 
+use crate::telegram;
 use magicdab_dab::ensemble::Ensemble;
 use magicdab_dab::tables;
 use serde::{Deserialize, Serialize};
@@ -128,8 +129,8 @@ const PTY_CONFIRM: std::time::Duration = std::time::Duration::from_secs(3 * 3600
 /// long: a reception begun anew (a resync, the end of a scan) brings part of
 /// the information first, and operators sometimes reconfigure in steps.
 const STRUCTURE_CONFIRM: std::time::Duration = std::time::Duration::from_secs(5 * 60);
-/// Discord gets the changes of a multiplex this long after the first of them,
-/// in one message: a reconfiguration comes in several confirmed steps.
+/// Discord and Telegram get the changes of a multiplex this long after the
+/// first of them, in one message: a reconfiguration comes in several confirmed steps.
 const DISCORD_BATCH: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 pub struct ChangeTracker {
@@ -146,7 +147,7 @@ pub struct ChangeTracker {
     /// Started without any snapshot: the first half hour (the first scan)
     /// learns the multiplexes without reporting each of them as new.
     fresh_until: Option<std::time::Instant>,
-    /// Changes waiting to be posted to Discord.
+    /// Changes waiting to be posted (to Discord and Telegram).
     discord: Batch,
     /// The SI of the stations as known (sichanges.rs).
     si: crate::sichanges::SiTracker,
@@ -275,15 +276,15 @@ impl ChangeTracker {
         self.reconfigured.contains_key(channel)
     }
 
-    /// Hold an event for Discord: the changes of its multiplex go together
-    /// (post_discord) 5 minutes after the first of them.
+    /// Hold an event for Discord and Telegram: the changes of its multiplex go
+    /// together (post_all) 5 minutes after the first of them.
     pub fn defer(&mut self, ev: &ChangeEvent) {
         self.discord.add(ev, std::time::Instant::now());
         self.discord.save(&self.pending_path());
     }
 
     /// The events whose 5 minutes are over, one per multiplex.
-    pub fn due_for_discord(&mut self) -> Vec<ChangeEvent> {
+    pub fn due_to_post(&mut self) -> Vec<ChangeEvent> {
         let before = self.discord.pending.len();
         let due = self.discord.due(std::time::Instant::now());
         if self.discord.pending.len() != before {
@@ -306,8 +307,8 @@ impl ChangeTracker {
         Some(ev.clone())
     }
 
-    /// The batches waiting for Discord survive a restart (an update installs
-    /// itself when nobody listens, possibly right after a change).
+    /// The batches waiting survive a restart (an update installs itself when
+    /// nobody listens, possibly right after a change).
     fn pending_path(&self) -> PathBuf {
         self.path.with_file_name("discord-pending.json")
     }
@@ -595,24 +596,24 @@ impl ChangeTracker {
                         }
                         // PTY (FIG 0/17) may simply not have arrived yet: a missing value
                         // counts only after a long observation. A dynamic PTY is followed
-                        // silently, other changes once they lasted.
-                        if (s.pty.is_some() || long) && o.pty != s.pty && !s.pty_dynamic {
+                        // silently, other changes once they lasted. Code 0 is "None", the
+                        // same as no PTY at all (some stations send it now and then).
+                        let heard = s.pty.is_some() || long;
+                        let (was, is) = (o.pty.filter(|p| *p != 0), s.pty.filter(|p| *p != 0));
+                        if heard && was != is && !s.pty_dynamic {
                             match self.pending_pty.get(&pty_key) {
-                                Some((p, t)) if *p == s.pty && t.elapsed() >= PTY_CONFIRM => {
-                                    diff(
-                                        "pty",
-                                        o.pty.map(tables::pty_name).unwrap_or("-").to_string(),
-                                        s.pty.map(tables::pty_name).unwrap_or("-").to_string(),
-                                    );
+                                Some((p, t)) if *p == is && t.elapsed() >= PTY_CONFIRM => {
+                                    let name = |p: Option<u8>| p.map_or("-", tables::pty_name).to_string();
+                                    diff("pty", name(was), name(is));
                                     self.pending_pty.remove(&pty_key);
                                 }
-                                Some((p, _)) if *p == s.pty => keep_pty.push(sid.clone()),
+                                Some((p, _)) if *p == is => keep_pty.push(sid.clone()),
                                 _ => {
-                                    self.pending_pty.insert(pty_key, (s.pty, std::time::Instant::now()));
+                                    self.pending_pty.insert(pty_key, (is, std::time::Instant::now()));
                                     keep_pty.push(sid.clone());
                                 }
                             }
-                        } else if o.pty == s.pty {
+                        } else if heard && was == is {
                             self.pending_pty.remove(&pty_key);
                         }
                         // applications (FIG 0/13): a new one is news; one that is missing was
@@ -771,7 +772,7 @@ impl ChangeTracker {
     }
 }
 
-/// Events held back for Discord, the changes of a multiplex merged into one.
+/// Events held back for Discord and Telegram, the changes of a multiplex merged into one.
 #[derive(Default)]
 struct Batch {
     /// Per multiplex: the merged event and the time of its first change.
@@ -907,9 +908,6 @@ fn merge(into: &mut Vec<Change>, c: Change) {
     }
 }
 
-/// The changes in a few lines: what came and what went in one line each, the
-/// changes of a service together; the technical ones (sub-channels, capacity)
-/// are left to the Changes view.
 /// A Discord webhook: nothing else gets the reports (an admin's address
 /// would reach any server, the ones of the server's own network too).
 pub fn webhook_ok(url: &str) -> bool {
@@ -933,7 +931,53 @@ fn md(s: &str) -> String {
     out
 }
 
-/// The words of the Discord messages in one language (Settings, Internet,
+/// How a message is written: Discord's markdown or Telegram's HTML.
+#[derive(Clone, Copy)]
+enum Markup {
+    Discord,
+    Telegram,
+}
+
+impl Markup {
+    /// Text from the air, shown as it is.
+    fn text(self, s: &str) -> String {
+        self.text_by(s, str::to_string)
+    }
+
+    /// The same, shortened or put in words by `f` (Discord's once it is escaped).
+    fn text_by(self, s: &str, f: impl Fn(&str) -> String) -> String {
+        match self {
+            Markup::Discord => f(&md(s)),
+            Markup::Telegram => telegram::escape(&f(s)),
+        }
+    }
+
+    /// Text of the transmitter database.
+    fn plain(self, s: &str) -> String {
+        match self {
+            Markup::Discord => s.to_string(),
+            Markup::Telegram => telegram::escape(s),
+        }
+    }
+
+    fn bold(self, s: &str) -> String {
+        match self {
+            Markup::Discord => format!("**{s}**"),
+            Markup::Telegram => format!("<b>{s}</b>"),
+        }
+    }
+
+    /// An address to open, without a preview of its page (Telegram is told so
+    /// with the message).
+    fn link(self, url: &str) -> String {
+        match self {
+            Markup::Discord => format!("<{url}>"),
+            Markup::Telegram => telegram::entities(url),
+        }
+    }
+}
+
+/// The words of the messages in one language (Settings, Internet,
 /// "Language" of the notifications).
 pub struct Words {
     open: &'static str,
@@ -956,6 +1000,7 @@ pub struct Words {
     si_logos: &'static str,
     si_new_logo: &'static str,
     test: &'static str,
+    test_bot: &'static str,
     snr_mean: &'static str,
     over: &'static str,
     then_lost: &'static str,
@@ -989,6 +1034,7 @@ pub const PL: Words = Words {
     si_logos: "SI logo",
     si_new_logo: "SI nowe logo",
     test: "🔔 test webhooka, działa",
+    test_bot: "🔔 test bota, działa",
     snr_mean: "SNR śr.",
     over: "przez",
     then_lost: "potem zanik",
@@ -1022,6 +1068,7 @@ pub const EN: Words = Words {
     si_logos: "SI logo",
     si_new_logo: "SI new logo",
     test: "🔔 webhook test, it works",
+    test_bot: "🔔 bot test, it works",
     snr_mean: "SNR avg",
     over: "over",
     then_lost: "then lost",
@@ -1055,6 +1102,7 @@ pub const DE: Words = Words {
     si_logos: "SI Logo",
     si_new_logo: "SI neues Logo",
     test: "🔔 Webhook-Test, funktioniert",
+    test_bot: "🔔 Bot-Test, funktioniert",
     snr_mean: "SNR Mittel",
     over: "über",
     then_lost: "dann weg",
@@ -1088,6 +1136,7 @@ pub const NL: Words = Words {
     si_logos: "SI logo",
     si_new_logo: "SI nieuw logo",
     test: "🔔 webhooktest, het werkt",
+    test_bot: "🔔 bot-test, het werkt",
     snr_mean: "SNR gem.",
     over: "over",
     then_lost: "daarna weg",
@@ -1121,6 +1170,7 @@ pub const FR: Words = Words {
     si_logos: "SI logo",
     si_new_logo: "SI nouveau logo",
     test: "🔔 test du webhook, ça fonctionne",
+    test_bot: "🔔 test du bot, ça fonctionne",
     snr_mean: "SNR moy.",
     over: "sur",
     then_lost: "puis perdu",
@@ -1154,6 +1204,7 @@ pub const CS: Words = Words {
     si_logos: "SI logo",
     si_new_logo: "SI nové logo",
     test: "🔔 test webhooku, funguje",
+    test_bot: "🔔 test bota, funguje",
     snr_mean: "SNR prům.",
     over: "během",
     then_lost: "potom ztracen",
@@ -1187,6 +1238,7 @@ pub const SK: Words = Words {
     si_logos: "SI logo",
     si_new_logo: "SI nové logo",
     test: "🔔 test webhooku, funguje",
+    test_bot: "🔔 test bota, funguje",
     snr_mean: "SNR priem.",
     over: "počas",
     then_lost: "potom stratený",
@@ -1220,6 +1272,7 @@ pub const IT: Words = Words {
     si_logos: "SI logo",
     si_new_logo: "SI nuovo logo",
     test: "🔔 prova del webhook, funziona",
+    test_bot: "🔔 prova del bot, funziona",
     snr_mean: "SNR medio",
     over: "in",
     then_lost: "poi perso",
@@ -1253,6 +1306,7 @@ pub const ES: Words = Words {
     si_logos: "SI logo",
     si_new_logo: "SI logo nuevo",
     test: "🔔 prueba del webhook, funciona",
+    test_bot: "🔔 prueba del bot, funciona",
     snr_mean: "SNR medio",
     over: "en",
     then_lost: "luego perdido",
@@ -1286,6 +1340,7 @@ pub const HR: Words = Words {
     si_logos: "SI logo",
     si_new_logo: "SI novi logo",
     test: "🔔 test webhooka, radi",
+    test_bot: "🔔 test bota, radi",
     snr_mean: "SNR prosj.",
     over: "tijekom",
     then_lost: "zatim izgubljen",
@@ -1319,6 +1374,7 @@ pub const NB: Words = Words {
     si_logos: "SI logo",
     si_new_logo: "SI ny logo",
     test: "🔔 webhooktest, det virker",
+    test_bot: "🔔 bot-test, det virker",
     snr_mean: "SNR snitt",
     over: "over",
     then_lost: "så borte",
@@ -1352,6 +1408,7 @@ pub const DA: Words = Words {
     si_logos: "SI logo",
     si_new_logo: "SI nyt logo",
     test: "🔔 webhooktest, det virker",
+    test_bot: "🔔 bot-test, det virker",
     snr_mean: "SNR gns.",
     over: "over",
     then_lost: "derefter tabt",
@@ -1385,6 +1442,7 @@ pub const SV: Words = Words {
     si_logos: "SI logotyp",
     si_new_logo: "SI ny logotyp",
     test: "🔔 webhooktest, det fungerar",
+    test_bot: "🔔 bot-test, det fungerar",
     snr_mean: "SNR medel",
     over: "under",
     then_lost: "sedan förlorad",
@@ -1418,6 +1476,7 @@ pub const BG: Words = Words {
     si_logos: "SI лого",
     si_new_logo: "SI ново лого",
     test: "🔔 тест на webhook, работи",
+    test_bot: "🔔 тест на бота, работи",
     snr_mean: "SNR ср.",
     over: "за",
     then_lost: "после изгубен",
@@ -1491,30 +1550,106 @@ impl Words {
     }
 }
 
-/// Where the messages go: the webhook, the name of this server, the language.
+/// A place the messages go to.
+#[derive(Clone, PartialEq)]
+pub enum To {
+    /// The address of a webhook.
+    Discord(String),
+    Telegram(telegram::Chat),
+}
+
+impl To {
+    fn ok(&self) -> bool {
+        match self {
+            To::Discord(url) => webhook_ok(url),
+            To::Telegram(chat) => chat.ok(),
+        }
+    }
+
+    /// Its markup, and the bytes it takes in one message (Discord limits them
+    /// to 2000 characters, Telegram to 4096).
+    fn form(&self) -> (Markup, usize) {
+        match self {
+            To::Discord(_) => (Markup::Discord, 1900),
+            To::Telegram(_) => (Markup::Telegram, 4000),
+        }
+    }
+
+    /// Sends a message: its id. `patient`: also when it has to wait for its
+    /// turn (Telegram).
+    fn send(&mut self, text: &str, patient: bool) -> Result<Option<String>, String> {
+        match self {
+            // labels come from the air: "@everyone" in one must not ping the server
+            To::Discord(url) => discord_send(
+                ureq::post(&webhook_url(url, "", "wait=true")),
+                serde_json::json!({"username": "MagicDAB", "content": text, "allowed_mentions": {"parse": []}}),
+            )
+            .map_err(|e| e.to_string()),
+            To::Telegram(chat) => chat.send(text, patient).map(Some),
+        }
+    }
+
+    /// The new text of a message sent.
+    fn edit(&mut self, id: &str, text: &str) -> Result<(), String> {
+        match self {
+            To::Discord(url) => discord_send(
+                ureq::patch(&webhook_url(url, &format!("/messages/{id}"), "")),
+                serde_json::json!({"content": text, "allowed_mentions": {"parse": []}}),
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
+            To::Telegram(chat) => chat.edit(id, text),
+        }
+    }
+
+    fn log_failed(&self, why: &str) {
+        match self {
+            To::Discord(_) => log::warn!("Discord webhook failed: {why}"),
+            To::Telegram(chat) => log::warn!("Telegram message to {} failed: {why}", chat.name()),
+        }
+    }
+}
+
+/// Where the messages go, the name of this server, the language.
 pub struct Hook<'a> {
-    pub url: &'a str,
+    pub to: To,
     pub station: &'a str,
     pub words: &'static Words,
 }
 
 impl<'a> Hook<'a> {
-    /// Every webhook of the settings.
+    fn new(to: To, lang: &Option<String>, s: &'a crate::config::Settings) -> Hook<'a> {
+        Hook { to, station: &s.station_name, words: Words::of(lang.as_deref()) }
+    }
+
+    /// The webhooks of the settings.
+    pub fn discord(s: &'a crate::config::Settings) -> Vec<Hook<'a>> {
+        s.discord_webhooks.iter().map(|w| Hook::new(To::Discord(w.url.clone()), &w.lang, s)).collect()
+    }
+
+    /// Its Telegram chats.
+    pub fn telegram(s: &'a crate::config::Settings) -> Vec<Hook<'a>> {
+        s.telegram_chats.iter().map(|c| Hook::new(To::Telegram(telegram::Chat::of(c)), &c.lang, s)).collect()
+    }
+
     pub fn all(s: &'a crate::config::Settings) -> Vec<Hook<'a>> {
-        s.discord_webhooks.iter().map(|w| Hook { url: &w.url, station: &s.station_name, words: Words::of(w.lang.as_deref()) }).collect()
+        Hook::discord(s).into_iter().chain(Hook::telegram(s)).collect()
     }
 }
 
-fn discord_lines(ev: &ChangeEvent, w: &Words) -> Vec<String> {
-    let text = |v: &Option<String>| md(v.as_deref().unwrap_or_default());
-    let name = |c: &Change| format!("**{}**", md(c.service.as_deref().map(str::trim).unwrap_or("?")));
+/// The changes in a few lines: what came and what went in one line each, the
+/// changes of a service together; the technical ones (sub-channels, capacity)
+/// are left to the Changes view.
+fn event_lines(ev: &ChangeEvent, w: &Words, m: Markup) -> Vec<String> {
+    let text = |v: &Option<String>| m.text(v.as_deref().unwrap_or_default());
+    let name = |c: &Change| m.bold(&m.text(c.service.as_deref().map(str::trim).unwrap_or("?")));
     let mut lines = Vec::new();
     for c in &ev.changes {
         match c.kind.as_str() {
             "ensembleNew" => lines.push(format!("{}: {}", w.new_mux, text(&c.to))),
             "ensembleId" => lines.push(format!("{}: {} → {}", w.eid, text(&c.from), text(&c.to))),
             "ensembleLabel" => lines.push(format!("{}: {} → {}", w.mux_label, w.quoted(&text(&c.from)), w.quoted(&text(&c.to)))),
-            "test" => lines.push(w.test.to_string()),
+            "test" => lines.push(if matches!(m, Markup::Telegram) { w.test_bot } else { w.test }.to_string()),
             _ => {}
         }
     }
@@ -1536,6 +1671,7 @@ fn discord_lines(ev: &ChangeEvent, w: &Words) -> Vec<String> {
     for c in &ev.changes {
         let (from, to) = (text(&c.from), text(&c.to));
         let (qf, qt) = (w.quoted(&from), w.quoted(&to));
+        let genres = |v: &Option<String>| m.text_by(v.as_deref().unwrap_or_default(), genre_names);
         let part = match c.kind.as_str() {
             "label" => format!("{} {qf} → {qt}", w.label),
             "shortLabel" => format!("{} {qf} → {qt}", w.short),
@@ -1547,8 +1683,11 @@ fn discord_lines(ev: &ChangeEvent, w: &Words) -> Vec<String> {
             "siMediumName" => format!("{} {qf} → {qt}", w.si_name),
             "siLongName" => format!("{} {qf} → {qt}", w.si_long),
             "siDescription" if to.is_empty() => w.si_no_desc.to_string(),
-            "siDescription" => format!("{}: {}", w.si_desc, w.quoted(&short_text(&to, 200))),
-            "siGenres" => format!("{}: {} → {}", w.si_genres, or_dash(&genre_names(&from)), or_dash(&genre_names(&to))),
+            "siDescription" => {
+                let start = m.text_by(c.to.as_deref().unwrap_or_default(), |s| short_text(s, 200));
+                format!("{}: {}", w.si_desc, w.quoted(&start))
+            }
+            "siGenres" => format!("{}: {} → {}", w.si_genres, or_dash(&genres(&c.from)), or_dash(&genres(&c.to))),
             "siLinks" => format!("{}: {} → {}", w.si_links, or_dash(&from), or_dash(&to)),
             "siLogos" => format!("{}: {} → {}", w.si_logos, or_dash(&from), or_dash(&to)),
             "siLogoImage" => format!("{} {to}", w.si_new_logo),
@@ -1588,46 +1727,48 @@ fn short_text(s: &str, max: usize) -> String {
     }
 }
 
-/// The Discord message of a new multiplex, for its report (discord_report).
-#[derive(Default)]
+/// The message of an event to one place, for the report of a new multiplex (report).
 pub struct Posted {
+    /// (a group's number changes when it becomes a supergroup: telegram.rs)
+    to: To,
     /// The posting is over (sent or failed).
     done: bool,
     /// The id and text of the last message posted.
     last: Option<(String, String)>,
-    /// Discord did not take a message.
-    pub failed: bool,
+    /// Why a message was not taken.
+    failed: Option<String>,
 }
 
 impl Posted {
-    /// Sent or failed: whether it went.
-    pub fn outcome(&self) -> Option<bool> {
-        self.done.then_some(!self.failed)
+    fn new(to: &To, done: bool) -> Msg {
+        Msg::new(parking_lot::Mutex::new(Posted { to: to.clone(), done, last: None, failed: None }))
+    }
+
+    /// Sent, or why it was not; nothing while it is on its way.
+    pub fn outcome(&self) -> Option<Result<(), String>> {
+        self.done.then(|| self.failed.clone().map_or(Ok(()), Err))
     }
 }
 
-pub type DiscordMsg = std::sync::Arc<parking_lot::Mutex<Posted>>;
+pub type Msg = std::sync::Arc<parking_lot::Mutex<Posted>>;
 
-/// The messages of one event, by the address of their webhook (post_discord_all).
-pub type DiscordMsgs = Vec<(String, DiscordMsg)>;
-
-/// An event to every webhook (post_discord).
-pub fn post_discord_all(hooks: &[Hook], base: Option<&str>, ev: &ChangeEvent) -> DiscordMsgs {
-    hooks.iter().map(|h| (h.url.to_string(), post_discord(h, base, ev))).collect()
+/// An event to every webhook and chat (post): its messages.
+pub fn post_all(hooks: &[Hook], base: Option<&str>, ev: &ChangeEvent) -> Vec<Msg> {
+    hooks.iter().map(|h| post(h, base, ev)).collect()
 }
 
-/// The report of a new multiplex to every webhook (discord_report): into
-/// the message posted to it, as one of its own to a webhook added since.
-pub fn discord_report_all(hooks: &[Hook], base: Option<&str>, ev: &ChangeEvent, posted: &DiscordMsgs) {
+/// The report of a new multiplex to all of them (report): into the message
+/// posted there, as one of its own to a webhook or a chat added since.
+pub fn report_all(hooks: &[Hook], base: Option<&str>, ev: &ChangeEvent, posted: &[Msg]) {
     for h in hooks {
-        let msg = posted.iter().find(|(url, _)| url == h.url).map(|(_, m)| m.clone());
-        let msg = msg.unwrap_or_else(|| DiscordMsg::new(parking_lot::Mutex::new(Posted { done: true, ..Default::default() })));
-        discord_report(h, base, ev, msg);
+        let msg = posted.iter().find(|p| p.lock().to == h.to).cloned();
+        report(h, base, ev, msg.unwrap_or_else(|| Posted::new(&h.to, true)));
     }
 }
 
-fn discord_header(station: &str, ev: &ChangeEvent) -> String {
-    format!("**{}, {}**, {} ({})", md(station), ev.channel, md(ev.ensemble.trim()), ev.eid)
+fn header(station: &str, ev: &ChangeEvent, m: Markup) -> String {
+    let place = m.bold(&format!("{}, {}", m.text(station), ev.channel));
+    format!("{place}, {} ({})", m.text(ev.ensemble.trim()), ev.eid)
 }
 
 /// The webhook's URL with `path` after it and `query` among its parameters
@@ -1651,27 +1792,24 @@ fn discord_send(req: ureq::RequestBuilder<ureq::typestate::WithBody>, body: serd
     Ok(serde_json::from_slice::<serde_json::Value>(&data).ok().and_then(|v| v["id"].as_str().map(str::to_string)))
 }
 
-/// Post a change event to a Discord webhook (in a background thread).
+/// Post a change event to a webhook or a chat (in a background thread).
 /// `base`: the public address of this server, for the link to a recording.
-pub fn post_discord(hook: &Hook, base: Option<&str>, ev: &ChangeEvent) -> DiscordMsg {
-    let posted = DiscordMsg::default();
-    let body = discord_lines(ev, hook.words);
+pub fn post(hook: &Hook, base: Option<&str>, ev: &ChangeEvent) -> Msg {
+    let (m, room) = hook.to.form();
+    let body = event_lines(ev, hook.words, m);
     // (only sub-channels or capacity: the Changes view has them)
-    if !webhook_ok(hook.url) || body.is_empty() {
-        let mut p = posted.lock();
-        p.done = true;
-        p.failed = !webhook_ok(hook.url);
-        drop(p);
+    if !hook.to.ok() || body.is_empty() {
+        let posted = Posted::new(&hook.to, true);
+        posted.lock().failed = (!hook.to.ok()).then(|| "wrong bot token or chat".to_string());
         return posted;
     }
-    let mut lines = vec![discord_header(hook.station, ev)];
+    let mut lines = vec![header(hook.station, ev, m)];
     lines.extend(body);
-    lines.extend(recording_line(ev.recording.as_deref(), base, hook.words));
-    // Discord limits messages to 2000 characters
+    lines.extend(recording_line(ev.recording.as_deref(), base, hook.words, m));
     let mut messages = Vec::new();
     let mut cur = String::new();
     for l in lines {
-        if cur.len() + l.len() + 1 > 1900 {
+        if cur.len() + l.len() + 1 > room {
             messages.push(std::mem::take(&mut cur));
         }
         cur.push_str(&l);
@@ -1680,41 +1818,44 @@ pub fn post_discord(hook: &Hook, base: Option<&str>, ev: &ChangeEvent) -> Discor
     if !cur.is_empty() {
         messages.push(cur);
     }
-    let url = webhook_url(hook.url, "", "wait=true");
+    let mut to = hook.to.clone();
+    // (who tests waits for the answer)
+    let patient = !ev.changes.iter().any(|c| c.kind == "test");
+    let posted = Posted::new(&to, false);
     let msg = posted.clone();
     std::thread::spawn(move || {
         for m in messages {
-            // labels come from the air: "@everyone" in one must not ping the server
-            let body = serde_json::json!({"username": "MagicDAB", "content": m, "allowed_mentions": {"parse": []}});
-            match discord_send(ureq::post(&url), body) {
+            match to.send(&m, patient) {
                 Ok(id) => msg.lock().last = id.map(|id| (id, m)),
                 Err(e) => {
-                    log::warn!("Discord webhook failed: {e}");
+                    to.log_failed(&e);
                     let mut p = msg.lock();
                     p.last = None;
-                    p.failed = true;
+                    p.failed = Some(e);
                     break;
                 }
             }
             std::thread::sleep(std::time::Duration::from_millis(700));
         }
-        msg.lock().done = true;
+        let mut p = msg.lock();
+        p.to = to;
+        p.done = true;
     });
     posted
 }
 
-/// The report of a new multiplex onto its message (post_discord), edited
-/// in; as a message of its own when that one did not go or the whole would
-/// be too long. `base`: the public address of this server, for the link to
-/// the recording.
-pub fn discord_report(hook: &Hook, base: Option<&str>, ev: &ChangeEvent, posted: DiscordMsg) {
+/// The report of a new multiplex onto its message (post), edited in; as a
+/// message of its own when that one did not go or the whole would be too
+/// long. `base`: the public address of this server, for the link to the
+/// recording.
+fn report(hook: &Hook, base: Option<&str>, ev: &ChangeEvent, posted: Msg) {
     let Some(report) = ev.report.as_ref() else { return };
-    if !webhook_ok(hook.url) {
+    if !hook.to.ok() {
         return;
     }
-    let lines = report_lines(report, base, hook.words).join("\n");
-    let head = discord_header(hook.station, ev);
-    let webhook = hook.url.to_string();
+    let (m, room) = hook.to.form();
+    let lines = report_lines(report, base, hook.words, m).join("\n");
+    let head = header(hook.station, ev, m);
     std::thread::spawn(move || {
         // (a report of a few seconds may come while its message is on its way)
         for _ in 0..30 {
@@ -1723,19 +1864,16 @@ pub fn discord_report(hook: &Hook, base: Option<&str>, ev: &ChangeEvent, posted:
             }
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
-        let last = posted.lock().last.clone();
+        let (mut to, last) = {
+            let p = posted.lock();
+            (p.to.clone(), p.last.clone())
+        };
         let sent = match last {
-            Some((id, text)) if text.len() + lines.len() < 1900 => discord_send(
-                ureq::patch(&webhook_url(&webhook, &format!("/messages/{id}"), "")),
-                serde_json::json!({"content": format!("{text}{lines}"), "allowed_mentions": {"parse": []}}),
-            ),
-            _ => discord_send(
-                ureq::post(&webhook_url(&webhook, "", "")),
-                serde_json::json!({"username": "MagicDAB", "content": format!("{head}\n{lines}"), "allowed_mentions": {"parse": []}}),
-            ),
+            Some((id, text)) if text.len() + lines.len() < room => to.edit(&id, &format!("{text}{lines}")),
+            _ => to.send(&format!("{head}\n{lines}"), true).map(|_| ()),
         };
         if let Err(e) = sent {
-            log::warn!("Discord webhook failed: {e}");
+            to.log_failed(&e);
         }
     });
 }
@@ -1750,7 +1888,7 @@ fn flag(iso: &str) -> String {
 
 /// A report in a few lines: the signal, then the transmitters, then the
 /// recording (a link that plays it, the web's ?dxrec=).
-fn report_lines(r: &Report, base: Option<&str>, w: &Words) -> Vec<String> {
+fn report_lines(r: &Report, base: Option<&str>, w: &Words, m: Markup) -> Vec<String> {
     let mut head = format!("📶 {} {:.1} dB, max {:.1} dB {} {} s", w.snr_mean, r.snr_mean, r.snr_max, w.over, r.seconds);
     match r.ended.as_str() {
         "lost" => head.push_str(&format!(", {}", w.then_lost)),
@@ -1771,7 +1909,10 @@ fn report_lines(r: &Report, base: Option<&str>, w: &Words) -> Vec<String> {
     for t in r.transmitters.iter().take(SHOWN) {
         let mut l = format!("📡 TII {}", t.code);
         match &t.location {
-            Some(loc) => l.push_str(&format!(", {}{loc}", t.country.as_deref().map(|c| format!("{} ", flag(c))).unwrap_or_default())),
+            Some(loc) => {
+                let flag = t.country.as_deref().map(|c| format!("{} ", flag(c))).unwrap_or_default();
+                l.push_str(&format!(", {flag}{}", m.plain(loc)));
+            }
             None => l.push_str(&format!(", {}", w.not_in_db)),
         }
         if let (Some(d), Some(a)) = (t.distance, t.azimuth) {
@@ -1788,15 +1929,14 @@ fn report_lines(r: &Report, base: Option<&str>, w: &Words) -> Vec<String> {
     if r.transmitters.len() > SHOWN {
         lines.push(format!("📡 … {} {} {}", w.and_more, r.transmitters.len() - SHOWN, w.more));
     }
-    lines.extend(recording_line(r.recording.as_deref(), base, w));
+    lines.extend(recording_line(r.recording.as_deref(), base, w, m));
     lines
 }
 
 /// The line of a DX recording: a link that plays it (the web's ?dxrec=).
-fn recording_line(name: Option<&str>, base: Option<&str>, w: &Words) -> Option<String> {
+fn recording_line(name: Option<&str>, base: Option<&str>, w: &Words, m: Markup) -> Option<String> {
     match (name?, base) {
-        // (in <>: Discord shows no preview of it)
-        (n, Some(b)) => Some(format!("🎙 {}: <{}/?dxrec={n}>", w.recording, b.trim_end_matches('/'))),
+        (n, Some(b)) => Some(format!("🎙 {}: {}", w.recording, m.link(&format!("{}/?dxrec={n}", b.trim_end_matches('/'))))),
         (n, None) => Some(format!("🎙 {}: {n}", w.recording)),
     }
 }
@@ -1814,6 +1954,14 @@ mod tests {
     use super::*;
     use magicdab_dab::ensemble::{Component, Label, Service, Subchannel};
     use magicdab_dab::puncture::Protection;
+
+    fn discord_lines(ev: &ChangeEvent, w: &Words) -> Vec<String> {
+        event_lines(ev, w, Markup::Discord)
+    }
+
+    fn report_lines(r: &Report, base: Option<&str>, w: &Words) -> Vec<String> {
+        super::report_lines(r, base, w, Markup::Discord)
+    }
 
     fn ensemble(services: u32) -> Ensemble {
         let mut e = Ensemble {
@@ -1901,6 +2049,40 @@ mod tests {
         more.services.get_mut(&0x7C40).unwrap().components[0].user_apps = vec![sls_app, spi];
         let ev = t.observe("12A", &more, true, &[], &mute).expect("a new application");
         assert!(ev.changes.iter().any(|c| c.kind == "userApps"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pty_none_and_no_pty_are_the_same() {
+        let (mut t, dir) = tracker();
+        let mute = crate::config::NotifyMute::default();
+        let with = |pty: Option<u8>| {
+            let mut e = ensemble(4);
+            e.services.get_mut(&0x7C40).unwrap().pty = pty;
+            e
+        };
+        t.observe("12A", &with(None), true, &[], &mute);
+        // what a long observation brings, once it lasted
+        let mut lasting = |pty: Option<u8>| {
+            assert!(t.observe("12A", &with(pty), true, &[], &mute).is_none(), "not before it lasted");
+            for (_, since) in t.pending_pty.values_mut() {
+                *since -= PTY_CONFIRM;
+            }
+            let ev = t.observe("12A", &with(pty), true, &[], &mute);
+            ev.map(|ev| ev.changes.iter().map(|c| (c.kind.clone(), c.from.clone().unwrap(), c.to.clone().unwrap())).collect::<Vec<_>>())
+        };
+        let change = |from: &str, to: &str| Some(vec![("pty".to_string(), from.to_string(), to.to_string())]);
+        assert_eq!(lasting(Some(0)), None);
+        assert_eq!(lasting(None), None, "None -> -");
+        assert_eq!(lasting(Some(0)), None, "- -> None");
+        // a real one is reported, also when it goes
+        assert_eq!(lasting(Some(10)), change("-", "Pop Music"));
+        assert_eq!(lasting(Some(0)), change("Pop Music", "-"));
+        assert_eq!(lasting(None), None);
+        // one waiting is not forgotten by a short observation without its FIG 0/17
+        assert!(t.observe("12A", &with(Some(9)), true, &[], &mute).is_none());
+        assert!(t.observe("12A", &with(None), false, &[], &mute).is_none());
+        assert_eq!(t.pending_pty.len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2424,5 +2606,205 @@ mod tests {
             webhook_url("https://x/api/webhooks/1/abc?thread_id=9", "", "wait=true"),
             "https://x/api/webhooks/1/abc?thread_id=9&wait=true"
         );
+    }
+
+    /// Every kind of change, about a station `name` from `from` to `to`.
+    fn every_change(name: &str, from: &str, to: &str) -> Vec<Change> {
+        let kinds = "ensembleNew ensembleId ensembleLabel serviceAdded serviceRemoved label shortLabel codec bitrate protection pty userApps \
+                     siShortName siMediumName siLongName siDescription siGenres siLinks siLogos siLogoImage siRadioDns subchChanged reconfig";
+        kinds.split_whitespace().map(|k| change(k, Some("4A91"), name, Some(from), Some(to))).collect()
+    }
+
+    /// All a multiplex may get in its messages.
+    fn every_line(ev: &ChangeEvent, base: &str, w: &Words, m: Markup) -> String {
+        let mut lines = vec![header("server #1", ev, m)];
+        lines.extend(event_lines(ev, w, m));
+        lines.extend(super::report_lines(ev.report.as_ref().unwrap(), Some(base), w, m));
+        lines.extend(recording_line(Some("x.eti"), None, w, m));
+        lines.join("\n")
+    }
+
+    fn a_report(location: &str) -> Report {
+        let tx = ReportTx { code: "3-1".into(), location: Some(location.into()), country: Some("CZ".into()), ..Default::default() };
+        Report {
+            seconds: 60,
+            snr_mean: 8.4,
+            snr_max: 11.2,
+            transmitters: vec![tx; 12],
+            recording: Some("2026-01-02_030405_8C_1234.eti".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn telegram_reads_as_discord_does_in_every_language() {
+        let mut ev = event("8C", every_change("Radio (A)_1 & #2", "a.example @b", "3.6.4.14, http://c.example/d"));
+        ev.report = Some(a_report("Hill A/B & C (D)"));
+        for lang in LANGS {
+            let text = |m| every_line(&ev, "https://rx.example.org/?a=1&b=2", Words::of(Some(lang)), m);
+            let discord = text(Markup::Discord).replace("**", "").replace(['\\', '<', '>'], "");
+            let telegram = text(Markup::Telegram).replace("<b>", "").replace("</b>", "").replace('\u{2060}', "").replace("&amp;", "&");
+            assert_eq!(telegram, discord, "{lang}");
+            assert!(telegram.contains("Rock") && telegram.contains("http://c.example/d") && telegram.contains("x.eti"));
+        }
+        // the link to the recording stays one
+        assert!(every_line(&ev, "https://rx.example.org/", &PL, Markup::Telegram)
+            .contains("\n🎙 nagranie: https://rx.example.org/?dxrec=2026-01-02_030405_8C_1234.eti\n"));
+    }
+
+    #[test]
+    fn telegram_has_its_own_markup() {
+        let ev =
+            event("8C", vec![change("test", None, "", None, None), change("label", Some("4A91"), "S & W", Some("A <1>"), Some("S & W"))]);
+        assert_eq!(header("server #1", &ev, Markup::Telegram), "<b>server #\u{2060}1, 8C</b>, MUX A (E21234)");
+        assert_eq!(
+            event_lines(&ev, &PL, Markup::Telegram),
+            vec!["🔔 test bota, działa", "🔄 <b>S &amp; W</b>: nazwa „A &lt;1&gt;” → „S &amp; W”"]
+        );
+        // a long description: cut as text, not in the middle of an entity
+        let ev = event("8C", vec![change("siDescription", Some("4A91"), "Radio A", None, Some(&"&".repeat(300)))]);
+        assert_eq!(event_lines(&ev, &PL, Markup::Telegram), vec![format!("🔄 <b>Radio A</b>: SI opis: „{}…”", "&amp;".repeat(200))]);
+    }
+
+    #[test]
+    fn broadcast_text_is_no_markup_in_telegram() {
+        let nasty = "</b><a href=\"https://evil.example\">@all</a> #tag /start &lt;";
+        let mut ev = event("8C", every_change(nasty, nasty, nasty));
+        ev.ensemble = nasty.into();
+        ev.report = Some(a_report(nasty));
+        let text = every_line(&ev, "https://rx.example.org/", &EN, Markup::Telegram);
+        // (bold: the server, the new station, the one gone, the one with changes)
+        assert_eq!((text.matches("<b>").count(), text.matches("</b>").count()), (4, 4));
+        assert_eq!((text.matches('<').count(), text.matches('>').count()), (8, 8));
+        for link in ["@all", "evil.example", "#tag", "/start"] {
+            assert!(!text.contains(link), "{link}");
+        }
+    }
+
+    fn done(posted: &Msg) -> Result<(), String> {
+        for _ in 0..400 {
+            if let Some(outcome) = posted.lock().outcome() {
+                return outcome;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("not posted");
+    }
+
+    fn refused(description: &str, parameters: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({"ok": false, "description": description, "parameters": parameters})
+    }
+
+    #[test]
+    fn a_report_goes_into_the_first_message_in_telegram() {
+        use serde_json::json;
+        let api = telegram::fake::Api::start();
+        let hook = |chat: &str| Hook { to: To::Telegram(api.chat(chat)), station: "server", words: &EN };
+        let mut ev = event("8C", vec![change("ensembleNew", None, "", None, Some("1 service"))]);
+        let (head, news) = ("<b>server, 8C</b>, MUX A (E21234)\n", "🆕 new multiplex: 1 service\n");
+        let report = "📶 SNR avg 8.4 dB, max 11.2 dB over 60 s\n📡 TII: none received";
+        let with_report = |ev: &mut ChangeEvent| ev.report = Some(Report { transmitters: vec![], recording: None, ..a_report("") });
+        let sent = |chat: serde_json::Value, text: String| ("sendMessage".to_string(), chat, json!(null), json!(text));
+        let took = || {
+            let (method, body) = api.took();
+            (method, body["chat_id"].clone(), body["message_id"].clone(), body["text"].clone())
+        };
+        api.reply(200, json!({"ok": true, "result": {"message_id": 77}}));
+        let posted = post_all(&[hook("-42")], None, &ev);
+        assert_eq!(took(), sent(json!(-42), format!("{head}{news}")));
+        // (it may come before the message is through)
+        with_report(&mut ev);
+        report_all(&[hook("-42")], None, &ev, &posted);
+        assert_eq!(took(), ("editMessageText".into(), json!(-42), json!(77), json!(format!("{head}{news}{report}"))));
+        // a chat added since: a message of its own
+        report_all(&[hook("@added")], None, &ev, &posted);
+        assert_eq!(took(), sent(json!("@added"), format!("{head}{report}")));
+        // the first one refused: also
+        api.reply(403, refused("Forbidden: bot was kicked from the group chat", json!(null)));
+        let posted = post_all(&[hook("-43")], None, &ev);
+        assert_eq!(done(&posted[0]), Err("Forbidden: bot was kicked from the group chat".into()));
+        report_all(&[hook("-43")], None, &ev, &posted);
+        assert_eq!((took(), took()), (sent(json!(-43), format!("{head}{news}")), sent(json!(-43), format!("{head}{report}"))));
+        // the group became a supergroup, the settings have its new number
+        api.reply(
+            400,
+            refused("Bad Request: group chat was upgraded to a supergroup chat", json!({"migrate_to_chat_id": -1009876543210i64})),
+        );
+        api.reply(200, json!({"ok": true, "result": {"message_id": 5}}));
+        let posted = post_all(&[hook("-44")], None, &ev);
+        assert_eq!(done(&posted[0]), Ok(()));
+        report_all(&[hook("-1009876543210")], None, &ev, &posted);
+        assert_eq!((took().1, took().1), (json!(-44), json!(-1009876543210i64)));
+        assert_eq!(took(), ("editMessageText".into(), json!(-1009876543210i64), json!(5), json!(format!("{head}{news}{report}"))));
+        // no room for it in that message: one of its own
+        posted[0].lock().last.as_mut().unwrap().1.push_str(&"x".repeat(4000));
+        report_all(&[hook("-1009876543210")], None, &ev, &posted);
+        assert_eq!(took(), sent(json!(-1009876543210i64), format!("{head}{report}")));
+        assert_eq!(api.left(), 0);
+    }
+
+    #[test]
+    fn a_long_event_is_split_for_telegram() {
+        let api = telegram::fake::Api::start();
+        let hook = Hook { to: To::Telegram(api.chat("-42")), station: "server", words: &EN };
+        let ev = event("8C", (0..300).map(|i| change("label", None, &format!("Radio & {i}"), Some("A"), Some("B"))).collect());
+        let want = format!("{}\n{}\n", header("server", &ev, Markup::Telegram), event_lines(&ev, &EN, Markup::Telegram).join("\n"));
+        post(&hook, None, &ev);
+        let (mut got, mut messages) = (String::new(), 0);
+        while got.len() < want.len() {
+            let text = api.took().1["text"].as_str().unwrap().to_string();
+            assert!(text.len() <= 4000 && text.ends_with("”\n"));
+            got.push_str(&text);
+            messages += 1;
+        }
+        assert!(got == want && messages > 2, "{messages}");
+        // a line longer than a message is cut
+        let ev = event("8C", (0..300).map(|i| change("serviceAdded", None, &format!("Radio & {i}"), None, Some("DAB+"))).collect());
+        post(&hook, None, &ev);
+        assert_eq!(api.took().1["text"], format!("{}\n", header("server", &ev, Markup::Telegram)));
+        let text = api.took().1["text"].as_str().unwrap().replace("<b>", "").replace("</b>", "").replace("&amp;", "&");
+        assert!(text.starts_with("➕ new: Radio & 0 (DAB+), ") && text.ends_with('…'));
+        assert_eq!(text.encode_utf16().count(), 4096);
+    }
+
+    #[test]
+    fn a_failed_message_is_logged_without_the_token() {
+        use serde_json::json;
+        telegram::fake::logged();
+        let api = telegram::fake::Api::start();
+        let hook = Hook { to: To::Telegram(api.chat("-987003")), station: "server", words: &EN };
+        api.reply(403, refused("Forbidden: bot was blocked by the user", json!(null)));
+        let posted = post(&hook, None, &event("8C", vec![change("label", None, "A", Some("A"), Some("B"))]));
+        assert_eq!(done(&posted), Err("Forbidden: bot was blocked by the user".into()));
+        // a test tells it at once when Telegram wants to wait
+        api.reply(429, refused("Too Many Requests: retry after 30", json!({"retry_after": 30})));
+        let test = event("8C", vec![change("test", None, "", None, None)]);
+        assert_eq!(done(&post(&hook, None, &test)), Err("Too Many Requests: retry after 30".into()));
+        // (one that cannot be: no request at all)
+        let none = Hook { to: To::Telegram(telegram::Chat::of(&Default::default())), station: "server", words: &EN };
+        assert!(done(&post(&none, None, &test)).is_err());
+        assert_eq!((api.took().0, api.took().0, api.left()), ("sendMessage".into(), "sendMessage".into(), 0));
+        // (the lines of --verbose, those of the HTTP client too)
+        let log = telegram::fake::logged();
+        assert!(log.contains(&"Telegram message to -987003 failed: Forbidden: bot was blocked by the user".to_string()), "{log:?}");
+        assert!(log.iter().any(|l| l.starts_with("POST http://127.0.0.1")), "{log:?}");
+        assert!(!log.iter().any(|l| l.contains("example-token")), "{log:?}");
+    }
+
+    #[test]
+    fn webhooks_and_chats_get_the_messages_each_in_its_language() {
+        use crate::config::{Settings, TelegramChat, Webhook};
+        let s = Settings {
+            discord_webhooks: vec![Webhook { url: "https://discord.com/api/webhooks/1/a".into(), lang: Some("de".into()) }],
+            telegram_chats: vec![
+                TelegramChat { token: telegram::fake::TOKEN.into(), chat: "-42".into(), lang: Some("nl".into()) },
+                TelegramChat { token: telegram::fake::TOKEN.into(), chat: "@example".into(), lang: None },
+            ],
+            ..Default::default()
+        };
+        let hooks = Hook::all(&s);
+        assert!(hooks.iter().all(|h| h.to.ok()));
+        let what = hooks.iter().map(|h| (matches!(h.to, To::Telegram(_)), h.words.label)).collect::<Vec<_>>();
+        assert_eq!(what, vec![(false, "Name"), (true, "naam"), (true, "name")]);
     }
 }

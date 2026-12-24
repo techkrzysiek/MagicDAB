@@ -1392,17 +1392,17 @@ impl Radio {
                 ev.recording = recording;
             }
             self.hub.broadcast_all(text(&json!({"type": "change", "event": ev})));
-            // (Discord gets the changes of the multiplex together, 5 minutes later
-            // - tick - but a new multiplex at once: an opening may not last)
-            let discord = if ev.changes.iter().any(|c| c.kind == "ensembleNew") {
-                Some(changes::post_discord_all(&changes::Hook::all(&self.settings), None, &ev))
+            // (Discord and Telegram get the changes of the multiplex together, 5 minutes
+            // later - tick - but a new multiplex at once: an opening may not last)
+            let posted = if ev.changes.iter().any(|c| c.kind == "ensembleNew") {
+                Some(changes::post_all(&changes::Hook::all(&self.settings), None, &ev))
             } else {
                 self.changes.defer(&ev);
                 None
             };
             // (its signal and transmitters a minute later, into that message)
-            if let Some(d) = discord {
-                self.newmux_start(&ev, d);
+            if let Some(p) = posted {
+                self.newmux_start(&ev, p);
             }
             // (the server map: multiplexes received on air only)
             if crate::servermap::source(&self.settings, &ch) == "air" {
@@ -1412,8 +1412,8 @@ impl Radio {
     }
 
     /// The SI of the stations of the multiplex as just received (spi.rs):
-    /// its changes into the change log and, 5 minutes later, to Discord
-    /// (not to the server map: it compares the structure).
+    /// its changes into the change log and, 5 minutes later, to Discord and
+    /// Telegram (not to the server map: it compares the structure).
     fn observe_si(&mut self) {
         let seen = std::mem::take(&mut self.spi.si_seen);
         let logos = std::mem::take(&mut self.spi.logo_seen);
@@ -1614,12 +1614,12 @@ impl Radio {
         if let Some(st) = self.server_map.status_changed() {
             self.hub.broadcast(text(&json!({"type": "serverMap", "status": st})), |c| c.admin);
         }
-        let due = self.changes.due_for_discord();
+        let due = self.changes.due_to_post();
         if !due.is_empty() {
             let base = crate::servermap::Target::from_settings(&self.settings).url;
             let hooks = changes::Hook::all(&self.settings);
             for ev in due {
-                changes::post_discord_all(&hooks, base.as_deref(), &ev);
+                changes::post_all(&hooks, base.as_deref(), &ev);
             }
         }
         if self.spi.docs_dirty {
@@ -1840,6 +1840,7 @@ impl Radio {
                 self.sync_bans();
             }
             self.presence_tick();
+            self.telegram_moved();
             if self.settings_dirty {
                 self.settings_dirty = false;
                 self.store.save(&self.settings);

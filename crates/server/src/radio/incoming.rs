@@ -9,6 +9,19 @@ fn said(text: &str, max: usize) -> String {
     text.chars().take(max).map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
 
+/// What differs in the settings, for the log: secrets by their name only.
+fn changed_settings(before: &Value, after: &Value) -> Vec<String> {
+    let Some(after) = after.as_object() else { return Vec::new() };
+    let changed = after.iter().filter(|(k, v)| before.get(k.as_str()) != Some(*v));
+    changed
+        .map(|(k, v)| match k.as_str() {
+            // (the access rules log their own lines)
+            "adminPasswordHash" | "discordWebhooks" | "telegramChats" | "tunnel" | "access" | "serverMap" => k.clone(),
+            _ => format!("{k}={}", v.to_string().chars().take(80).collect::<String>()),
+        })
+        .collect()
+}
+
 /// Journaline objects or traffic messages in one message to a page that
 /// starts watching (the rest follow in more).
 const SNAPSHOT_PART: usize = 200;
@@ -543,19 +556,7 @@ impl Radio {
                 let before = serde_json::to_value(&self.settings).unwrap_or_default();
                 self.apply_settings(client, &msg["settings"]);
                 let after = serde_json::to_value(&self.settings).unwrap_or_default();
-                let changed: Vec<String> = after
-                    .as_object()
-                    .map(|a| {
-                        a.iter()
-                            .filter(|(k, v)| before.get(k.as_str()) != Some(*v))
-                            .map(|(k, v)| match k.as_str() {
-                                // (secrets; the access rules log their own lines)
-                                "adminPasswordHash" | "discordWebhooks" | "tunnel" | "access" | "serverMap" => k.clone(),
-                                _ => format!("{k}={}", v.to_string().chars().take(80).collect::<String>()),
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let changed = changed_settings(&before, &after);
                 let what = if changed.is_empty() { "nothing".to_string() } else { changed.join(", ") };
                 log::info!("client {client} ({}) changed settings: {what}", self.client_ip(client));
             }
@@ -897,8 +898,12 @@ impl Radio {
                     }
                 }
             }
-            "testDiscord" => {
+            "testDiscord" | "testTelegram" => {
                 if self.hub.is_admin(client) {
+                    let (service, hooks) = match kind {
+                        "testDiscord" => ("discord", changes::Hook::discord(&self.settings)),
+                        _ => ("telegram", changes::Hook::telegram(&self.settings)),
+                    };
                     let ev = changes::ChangeEvent {
                         time: now(),
                         channel: self.channel.clone().unwrap_or_default(),
@@ -908,26 +913,27 @@ impl Radio {
                         report: None,
                         recording: None,
                     };
-                    // (one webhook by its place in the list, else every one)
+                    // (one webhook or chat by its place in the list, else every one)
                     let index = msg["index"].as_u64().map(|i| i as usize);
-                    let posted: Vec<changes::DiscordMsg> = changes::Hook::all(&self.settings)
+                    let posted: Vec<changes::Msg> = hooks
                         .iter()
                         .enumerate()
                         .filter(|(i, _)| index.is_none() || index == Some(*i))
-                        .map(|(_, h)| changes::post_discord(h, None, &ev))
+                        .map(|(_, h)| changes::post(h, None, &ev))
                         .collect();
-                    // (the admin learns whether it went: Discord answers in a second or so)
+                    // (the admin learns whether it went: the answer takes a second or so)
                     let hub = self.hub.clone();
                     std::thread::spawn(move || {
-                        for _ in 0..60 {
-                            let outcomes: Option<Vec<bool>> = posted.iter().map(|p| p.lock().outcome()).collect();
+                        for _ in 0..100 {
+                            let outcomes: Option<Vec<Result<(), String>>> = posted.iter().map(|p| p.lock().outcome()).collect();
                             if let Some(outcomes) = outcomes {
-                                let ok = !outcomes.is_empty() && outcomes.iter().all(|ok| *ok);
-                                let message = if ok { "discord_test_sent" } else { "discord_test_failed" };
-                                hub.send(
-                                    client,
-                                    text(&json!({"type": "notice", "level": if ok { "info" } else { "error" }, "message": message})),
-                                );
+                                let (level, message) = match outcomes.iter().find_map(|o| o.as_ref().err()) {
+                                    // (in Telegram's words: "chat not found")
+                                    Some(why) if service == "telegram" => ("error", format!("telegram_test_failed:{why}")),
+                                    None if !outcomes.is_empty() => ("info", format!("{service}_test_sent")),
+                                    _ => ("error", format!("{service}_test_failed")),
+                                };
+                                hub.send(client, text(&json!({"type": "notice", "level": level, "message": message})));
                                 return;
                             }
                             std::thread::sleep(std::time::Duration::from_millis(500));
@@ -975,5 +981,27 @@ impl Radio {
         let name = crate::carousel::file_name(&stored, zip);
         let ticket = self.hub.ticket("carousel", &name);
         self.hub.send(client, text(&json!({"type": "ticket", "for": "carousel", "name": name, "ticket": ticket})));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_log_of_changed_settings_has_no_secrets() {
+        let all = config::Settings::default();
+        let settings = |token: &str| config::Settings {
+            station_name: format!("server {token}"),
+            telegram_chats: vec![config::TelegramChat { token: token.into(), chat: "-42".into(), lang: None }],
+            discord_webhooks: vec![config::Webhook { url: format!("https://discord.com/api/webhooks/1/{token}"), lang: None }],
+            ..all.clone()
+        };
+        let value = |s: &config::Settings| serde_json::to_value(s).unwrap();
+        let (a, b) = (value(&settings("a")), value(&settings("b")));
+        assert!(changed_settings(&a, &a).is_empty());
+        let mut changed = changed_settings(&a, &b);
+        changed.sort();
+        assert_eq!(changed, ["discordWebhooks", "stationName=\"server b\"", "telegramChats"]);
     }
 }

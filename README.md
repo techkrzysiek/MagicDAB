@@ -8,9 +8,10 @@ listeners in the browser, each on the station of their choice.
 - **Decoding:** written from scratch in Rust: OFDM, FIC/MSC, DAB+,
   slideshow, DLS/DL+, SPI/EPG, TII.
 - **DX:** band scan and DX scan, TII with a transmitter database and map, a
-  change log of the multiplexes (also to Discord), ETI recordings of
-  multiplexes heard for the first time and a report of their first minute
-  (mean and peak SNR, transmitters by TII with distance and bearing).
+  change log of the multiplexes (also to Discord and Telegram), ETI
+  recordings of multiplexes heard for the first time and a report of their
+  first minute (mean and peak SNR, transmitters by TII with distance and
+  bearing).
 - **Extras:** RadioDNS (logos, the programme guide of stations that send
   none over the air) and RadioVIS, DAB/FM service following with an
   FM-DX-Tuner (TEF668x), loudness meter (EBU R128), public tunnel, the

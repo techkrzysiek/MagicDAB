@@ -212,6 +212,8 @@ pub struct Settings {
     pub discord_webhook: String,
     #[serde(skip_serializing)]
     pub discord_lang: Option<String>,
+    /// Telegram chats that get the same (at most telegram::MAX_CHATS).
+    pub telegram_chats: Vec<TelegramChat>,
     /// Channels fed by ETI / EDI streams instead of the tuner.
     pub channel_maps: Vec<ChannelMap>,
     /// Listeners choose their own multiplex among the mapped channels: a
@@ -378,6 +380,25 @@ pub struct Webhook {
     pub lang: Option<String>,
 }
 
+/// A Telegram chat of the change notifications (telegram.rs).
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TelegramChat {
+    /// The bot that writes to it (telegram::token_ok): a secret, as a password.
+    pub token: String,
+    /// Its number, or the @name of a public one (telegram::chat_ok).
+    pub chat: String,
+    /// The language of its messages, as of a webhook.
+    pub lang: Option<String>,
+}
+
+/// (printed without the token)
+impl std::fmt::Debug for TelegramChat {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "TelegramChat({}, {:?})", self.chat, self.lang)
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelMap {
@@ -471,6 +492,7 @@ impl Default for Settings {
             discord_webhooks: Vec::new(),
             discord_webhook: String::new(),
             discord_lang: None,
+            telegram_chats: Vec::new(),
             channel_maps: Vec::new(),
             listener_multiplex: true,
             listener_multiplex_limit: 4,
@@ -1124,6 +1146,43 @@ mod tests {
         let text = std::fs::read_to_string(dir.join("settings.json")).unwrap();
         assert!(!text.contains("discordWebhook\""));
         assert_eq!(store.load().discord_webhooks.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn telegram_chats_are_an_addition_to_the_settings_file() {
+        let dir = std::env::temp_dir().join(format!("magicdab-telegram-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::new(&dir);
+        // a file of an older version: none, the rest as it was
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"stationName": "x", "discordWebhooks": [{"url": "https://discord.com/api/webhooks/1/a", "lang": "pl"}]}"#,
+        )
+        .unwrap();
+        let mut s = store.load();
+        assert!(s.telegram_chats.is_empty());
+        assert_eq!((s.station_name.as_str(), s.discord_webhooks.len()), ("x", 1));
+        // written and loaded again
+        let chat = |chat: &str, lang: Option<&str>| TelegramChat {
+            token: crate::telegram::fake::TOKEN.into(),
+            chat: chat.into(),
+            lang: lang.map(String::from),
+        };
+        s.telegram_chats = vec![chat("-1001234567890", Some("pl")), chat("@example", None)];
+        store.save(&s);
+        assert_eq!(store.load().telegram_chats, s.telegram_chats);
+        // (a version that does not know them skips a key as any other it does
+        // not know, and what it does know is in the file as before)
+        let text = std::fs::read_to_string(dir.join("settings.json")).unwrap();
+        let old = text.replace("telegramChats", "ofALaterVersion");
+        std::fs::write(dir.join("settings.json"), old).unwrap();
+        let old = store.load();
+        assert!(old.telegram_chats.is_empty());
+        assert_eq!((old.station_name, old.discord_webhooks), (s.station_name.clone(), s.discord_webhooks.clone()));
+        // the token is in no line that prints them
+        let shown = format!("{s:?} {:?}", s.telegram_chats);
+        assert!(shown.contains("-1001234567890") && !shown.contains("example-token"), "{shown}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Languages, Trash2 } from 'lucide-react'
 import { androidApp, closePrefs, desktop, desktopServerMode, installApk, toHost } from '../desktop'
 import { ApkProgress, useApkBusy } from '../components/ApkProgress'
@@ -32,7 +32,7 @@ const TAB_OF: Record<string, Tab> = {
   device: 'receiver', ppm: 'receiver', lockChannel: 'receiver', lockService: 'receiver', followMap: 'receiver', channelMaps: 'receiver', etiDelayMs: 'receiver', listenerMultiplex: 'receiver', listenerMultiplexLimit: 'receiver', idleScan: 'receiver', maxServices: 'receiver', streams: 'receiver', backgroundPad: 'receiver', sensitiveDemod: 'receiver', usbReset: 'receiver', monitorAll: 'receiver', apiPublicRead: 'api', spi: 'receiver', opusBitrate: 'receiver',
   fmEnabled: 'fm', fmPort: 'fm', fmAudio: 'fm', fmAntennas: 'fm', linkingEnabled: 'fm', linkingMatchLevel: 'fm',
   tiiMode: 'tii', tiiLog: 'tii',
-  internet: 'internet', radioVis: 'internet', radiodnsPlayingOnly: 'internet', discordWebhooks: 'internet', chatEnabled: 'internet', noIndex: 'internet', updateUrl: 'internet', updateAuto: 'internet',
+  internet: 'internet', radioVis: 'internet', radiodnsPlayingOnly: 'internet', discordWebhooks: 'internet', telegramChats: 'internet', chatEnabled: 'internet', noIndex: 'internet', updateUrl: 'internet', updateAuto: 'internet',
   publicServer: 'access', tunerLocked: 'access', tunePassword: 'access', allowedChannels: 'access', blockTor: 'access', blockedAsns: 'access', autoBanHours: 'access', trustLocalProxies: 'access', showStationListeners: 'access', adminPassword: 'access', idleCheck: 'access',
   tunnel: 'tunnel',
 }
@@ -60,6 +60,17 @@ const MAX_WEBHOOKS = 4
 rule('discordWebhooks', {
   ok: (v: Webhook[]) => v.every((w) => !w.url.trim() || discordWebhook.test(w.url.trim())),
   encode: (v: Webhook[]) => v.filter((w) => w.id !== undefined || w.url.trim()).map((w) => ({ id: w.id ?? null, url: w.url.trim(), lang: w.lang })),
+})
+/** A Telegram chat likewise: the token of its bot is unknown here. */
+type BotChat = { id?: number; token: string; chat: string; lang: string }
+const MAX_CHATS = 4
+// (as the server checks them: telegram.rs)
+const newAndEmpty = (c: BotChat) => c.id === undefined && !c.token.trim() && !c.chat.trim()
+const tokenOk = (c: BotChat) => newAndEmpty(c) || (c.id !== undefined && !c.token.trim()) || /^\d{5,16}:[\w-]{30,64}$/.test(c.token.trim())
+const chatOk = (c: BotChat) => newAndEmpty(c) || /^(-?[1-9]\d{0,15}|@[a-z]\w{3,31})$/i.test(c.chat.trim())
+rule('telegramChats', {
+  ok: (v: BotChat[]) => v.every((c) => tokenOk(c) && chatOk(c)),
+  encode: (v: BotChat[]) => v.filter((c) => !newAndEmpty(c)).map((c) => ({ id: c.id ?? null, token: c.token.trim(), chat: c.chat.trim(), lang: c.lang })),
 })
 rule('updateUrl', { ok: (v: string) => !v.trim() || /^https:\/\/\S+$/i.test(v.trim()), encode: (v: string) => v.trim() })
 rule('tunnel', { ok: (f: any) => !f.enabled || (!!f.host?.trim() && !!f.subdomain?.trim() && f.port > 0 && f.port < 65536) })
@@ -1192,19 +1203,141 @@ function TiiSettings({ go }: { go: (tab: Tab) => void }) {
 
 // ------------------------------------------------------------------ internet
 
+/** A webhook or a chat (its fields inside): the language of its messages, a test once it is saved, remove. */
+function NotifyRow({ saved, lang, onLang, onTest, onRemove, children }: {
+  saved: boolean
+  lang: string
+  onLang: (lang: string) => void
+  onTest: () => void
+  onRemove: () => void
+  children: ReactNode
+}) {
+  const t = useT()
+  return (
+    <div className="map-row hook-row">
+      {children}
+      <select value={lang} aria-label={t('discord_lang')} onChange={(e) => onLang(e.target.value)}>
+        {LANGUAGES.map(([l, name]) => (
+          <option key={l} value={l}>
+            {name}
+          </option>
+        ))}
+      </select>
+      <button className="btn" disabled={!saved} title={saved ? undefined : t('set_save_first')} onClick={onTest}>
+        Test
+      </button>
+      <button className="icon-btn" onClick={onRemove} aria-label={t('remove')} title={t('remove')}>
+        ✕
+      </button>
+    </div>
+  )
+}
+
+/** Where the changes of the multiplexes go: Discord webhooks, Telegram chats. */
+function Notifications() {
+  const t = useT()
+  const s = useStore((st) => st.settings?.settings)
+  // the server never sends the webhooks' addresses: only their places and languages
+  // (none chosen: English, where a webhook was set before the choice)
+  const savedHooks: Webhook[] = (s?.discordWebhooks ?? EMPTY).map((w: { id: number; lang?: string | null }) => ({ id: w.id, url: '', lang: w.lang ?? 'en' }))
+  const [hooks, setHooks, hooksChanged] = useField<Webhook[]>('discordWebhooks', savedHooks)
+  const editHook = (i: number, w: Partial<Webhook>) => setHooks(hooks.map((x, j) => (j === i ? { ...x, ...w } : x)))
+  // (nor the tokens of the bots)
+  const savedChats: BotChat[] = (s?.telegramChats ?? EMPTY).map((c: { id: number; chat: string; lang?: string | null }) => ({ id: c.id, token: '', chat: c.chat, lang: c.lang ?? 'en' }))
+  const [chats, setChats, chatsChanged] = useField<BotChat[]>('telegramChats', savedChats)
+  const editChat = (i: number, c: Partial<BotChat>) => setChats(chats.map((x, j) => (j === i ? { ...x, ...c } : x)))
+  // (a new one: its messages in the language of this page)
+  const lang = useStore((st) => st.lang)
+  return (
+    <Card title={t('set_card_notify')} note={t('set_notify_hint')}>
+      <Row wide label="Discord" hint={t('set_discord_hint')}>
+        <div className="maps">
+          {hooks.map((h, i) => (
+            <NotifyRow
+              key={h.id ?? 'new' + i}
+              saved={!hooksChanged && h.id !== undefined}
+              lang={h.lang}
+              onLang={(lang) => editHook(i, { lang })}
+              onTest={() => send({ type: 'testDiscord', index: h.id })}
+              onRemove={() => setHooks(hooks.filter((_, j) => j !== i))}
+            >
+              <input
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                aria-label={t('discord_webhook')}
+                title={h.id !== undefined && !h.url ? t('secret_kept') : undefined}
+                className={fieldOk('discordWebhooks', [h]) ? '' : 'invalid'}
+                placeholder={h.id !== undefined ? '••••••••' : 'https://discord.com/api/webhooks/…'}
+                value={h.url}
+                onChange={(e) => editHook(i, { url: e.target.value })}
+              />
+            </NotifyRow>
+          ))}
+          {!hooks.length && <div className="hint">{t('set_no_webhooks')}</div>}
+          {hooks.length < MAX_WEBHOOKS && (
+            <div className="set-inline">
+              <button className="btn" onClick={() => setHooks([...hooks, { url: '', lang }])}>
+                + {t('add_webhook')}
+              </button>
+            </div>
+          )}
+        </div>
+      </Row>
+      <Row wide label="Telegram" hint={t('set_telegram_hint')}>
+        <div className="maps">
+          {chats.map((c, i) => (
+            <NotifyRow
+              key={c.id ?? 'new' + i}
+              saved={!chatsChanged && c.id !== undefined}
+              lang={c.lang}
+              onLang={(lang) => editChat(i, { lang })}
+              onTest={() => send({ type: 'testTelegram', index: c.id })}
+              onRemove={() => setChats(chats.filter((_, j) => j !== i))}
+            >
+              <input
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                aria-label={t('telegram_token')}
+                title={c.id !== undefined && !c.token ? t('secret_kept') : undefined}
+                className={tokenOk(c) ? '' : 'invalid'}
+                placeholder={c.id !== undefined ? '••••••••' : t('telegram_token')}
+                value={c.token}
+                onChange={(e) => editChat(i, { token: e.target.value })}
+              />
+              <input
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                aria-label={t('telegram_chat')}
+                className={'hook-chat' + (chatOk(c) ? '' : ' invalid')}
+                placeholder={t('telegram_chat')}
+                value={c.chat}
+                onChange={(e) => editChat(i, { chat: e.target.value })}
+              />
+            </NotifyRow>
+          ))}
+          {!chats.length && <div className="hint">{t('set_no_chats')}</div>}
+          {chats.length < MAX_CHATS && (
+            <div className="set-inline">
+              <button className="btn" onClick={() => setChats([...chats, { token: '', chat: '', lang }])}>
+                + {t('add_chat')}
+              </button>
+            </div>
+          )}
+        </div>
+      </Row>
+    </Card>
+  )
+}
+
 function Internet() {
   const t = useT()
   const s = useStore((st) => st.settings?.settings)
   const [internet, setInternet] = useField('internet', s?.internet ?? true)
   const [vis, setVis] = useField('radioVis', s?.radioVis ?? true)
   const [playingOnly, setPlayingOnly] = useField('radiodnsPlayingOnly', !!s?.radiodnsPlayingOnly)
-  // the server never sends the webhooks' addresses: only their places and languages
-  // (none chosen: English, where a webhook was set before the choice)
-  const saved: Webhook[] = (s?.discordWebhooks ?? EMPTY).map((w: { id: number; lang?: string | null }) => ({ id: w.id, url: '', lang: w.lang ?? 'en' }))
-  const [hooks, setHooks, hooksChanged] = useField<Webhook[]>('discordWebhooks', saved)
-  const editHook = (i: number, w: Partial<Webhook>) => setHooks(hooks.map((x, j) => (j === i ? { ...x, ...w } : x)))
-  // (a new one: its messages in the language of this page)
-  const lang = useStore((st) => st.lang)
   const [chat, setChat] = useField('chatEnabled', s?.chatEnabled ?? true)
   const [noIndex, setNoIndex] = useField('noIndex', !!s?.noIndex)
   if (!s) return null
@@ -1221,55 +1354,7 @@ function Internet() {
           <Toggle checked={vis && internet} disabled={!internet} onChange={setVis} />
         </Row>
       </Card>
-      {!androidApp && (
-      <Card title={t('set_card_notify')} note={t('set_discord_hint')}>
-        <div className="set-row wide">
-          <div className="maps">
-            {hooks.map((h, i) => (
-              <div key={h.id ?? 'new' + i} className="map-row hook-row">
-                <input
-                  type="text"
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-label={t('discord_webhook')}
-                  title={h.id !== undefined && !h.url ? t('secret_kept') : undefined}
-                  className={fieldOk('discordWebhooks', [h]) ? '' : 'invalid'}
-                  placeholder={h.id !== undefined ? '••••••••' : 'https://discord.com/api/webhooks/…'}
-                  value={h.url}
-                  onChange={(e) => editHook(i, { url: e.target.value })}
-                />
-                <select value={h.lang} aria-label={t('discord_lang')} onChange={(e) => editHook(i, { lang: e.target.value })}>
-                  {LANGUAGES.map(([l, name]) => (
-                    <option key={l} value={l}>
-                      {name}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  className="btn"
-                  disabled={hooksChanged || h.id === undefined}
-                  title={hooksChanged ? t('set_save_first') : undefined}
-                  onClick={() => send({ type: 'testDiscord', index: h.id })}
-                >
-                  Test
-                </button>
-                <button className="icon-btn" onClick={() => setHooks(hooks.filter((_, j) => j !== i))} aria-label={t('remove')} title={t('remove')}>
-                  ✕
-                </button>
-              </div>
-            ))}
-            {!hooks.length && <div className="hint">{t('set_no_webhooks')}</div>}
-            {hooks.length < MAX_WEBHOOKS && (
-              <div className="set-inline">
-                <button className="btn" onClick={() => setHooks([...hooks, { url: '', lang }])}>
-                  + {t('add_webhook')}
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      </Card>
-      )}
+      {!androidApp && <Notifications />}
       {!androidApp && (
       <Card title={t('set_card_listeners')}>
         <Row label={t('set_chat_enabled')}>

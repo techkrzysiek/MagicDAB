@@ -667,7 +667,9 @@ function Notices() {
             ? `${t('transmitters')}: ${n.message.split(':')[1]}`
             : n.message.startsWith('follow:')
               ? t('follow_switched').replace('{ch}', n.message.split(':')[1]).replace('{ens}', n.message.split(':').slice(2).join(':'))
-              : t(n.message)}
+              : n.message.startsWith('telegram_test_failed:')
+                ? `${t('telegram_test_failed')}: ${n.message.slice('telegram_test_failed:'.length)}`
+                : t(n.message)}
         </div>
       ))}
     </div>

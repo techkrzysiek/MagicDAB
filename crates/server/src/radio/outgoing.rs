@@ -363,8 +363,9 @@ impl Radio {
         list.into_iter().map(|(args, label)| json!({"args": args, "label": label})).collect()
     }
 
-    pub(super) fn settings_json(&self) -> Value {
-        let mut s = serde_json::to_value(&self.settings).unwrap_or(json!({}));
+    /// The settings for an admin's page: what is secret in them stays here.
+    fn without_secrets(settings: &config::Settings) -> Value {
+        let mut s = serde_json::to_value(settings).unwrap_or(json!({}));
         if let Some(o) = s.as_object_mut() {
             o.remove("adminPasswordHash");
             if let Some(a) = o.get_mut("access").and_then(|a| a.as_object_mut()) {
@@ -375,25 +376,30 @@ impl Radio {
             if let Some(m) = o.get_mut("serverMap").and_then(|m| m.as_object_mut()) {
                 m.remove("entry");
             }
-            // the tunnel's token and the Discord webhooks too (who has the
-            // address of one posts to its channel): the interface learns only
-            // that there is one, and its place in the list to keep it
+            // the tunnel's token, the Discord webhooks (who has the address of
+            // one posts to its channel) and the tokens of the Telegram bots too:
+            // the interface learns only that there is one, and its place in the
+            // list to keep it
             if let Some(t) = o.get_mut("tunnel").and_then(|t| t.as_object_mut()) {
                 let set = t.insert("token".into(), json!("")).is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()));
                 t.insert("hasToken".into(), json!(set));
             }
-            if let Some(hooks) = o.get_mut("discordWebhooks").and_then(|h| h.as_array_mut()) {
-                for (i, h) in hooks.iter_mut().enumerate() {
+            for (list, secret) in [("discordWebhooks", "url"), ("telegramChats", "token")] {
+                for (i, h) in o.get_mut(list).and_then(|h| h.as_array_mut()).into_iter().flatten().enumerate() {
                     if let Some(h) = h.as_object_mut() {
-                        h.insert("url".into(), json!(""));
+                        h.insert(secret.into(), json!(""));
                         h.insert("id".into(), json!(i));
                     }
                 }
             }
         }
+        s
+    }
+
+    pub(super) fn settings_json(&self) -> Value {
         json!({
             "type": "settings",
-            "settings": s,
+            "settings": Self::without_secrets(&self.settings),
             "rtlsdrDevices": magicdab_sdr::list_rtlsdr(),
             // (SoapySDR receivers: their arguments and names; none without libSoapySDR)
             "soapyDevices": self.soapy_devices(),
@@ -698,7 +704,7 @@ pub(super) fn eids_on_channel(list: &crate::servicelist::ServiceList, changes: &
 
 #[cfg(test)]
 mod tests {
-    use super::device_problem;
+    use super::*;
 
     #[test]
     fn a_stopped_sdrplay_api_service_is_told_apart_from_a_crash() {
@@ -714,5 +720,29 @@ mod tests {
         assert_eq!(device_problem(&format!("{held} (SDRplay API service disabled)")), "held_sdrplay_disabled");
         assert_eq!(device_problem(&format!("{held} (SDRplay API service stopped)")), "held_sdrplay_stopped");
         assert_eq!(device_problem(&format!("{held} (SDRplay: is the SDRplay API service running?)")), "held");
+    }
+
+    #[test]
+    fn the_page_gets_no_webhook_and_no_token() {
+        let token = crate::telegram::fake::TOKEN;
+        let s = config::Settings {
+            admin_password_hash: Some("a-hash".into()),
+            discord_webhooks: vec![config::Webhook { url: "https://discord.com/api/webhooks/1/a".into(), lang: Some("pl".into()) }],
+            telegram_chats: [("-1001234567890", Some("nl")), ("@example", None)]
+                .map(|(chat, lang)| config::TelegramChat { token: token.into(), chat: chat.into(), lang: lang.map(String::from) })
+                .into(),
+            ..Default::default()
+        };
+        let page = Radio::without_secrets(&s);
+        let sent = page.to_string();
+        assert!(!sent.contains("example-token") && !sent.contains("webhooks/1") && !sent.contains("a-hash"), "{sent}");
+        assert_eq!(page["discordWebhooks"], json!([{"id": 0, "url": "", "lang": "pl"}]));
+        assert_eq!(
+            page["telegramChats"],
+            json!([{"id": 0, "token": "", "chat": "-1001234567890", "lang": "nl"}, {"id": 1, "token": "", "chat": "@example", "lang": null}])
+        );
+        // sent back as it is, the list keeps its tokens
+        let back = crate::telegram::chats_from(page["telegramChats"].as_array().unwrap(), &s.telegram_chats);
+        assert_eq!(back, (s.telegram_chats, false));
     }
 }

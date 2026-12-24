@@ -21,8 +21,8 @@ Docker image update to it.
   the Android app) sets the receiver up. The interface does not hand out
   files of the computer (a file named as the input must be an IQ recording,
   and its samples are not offered for download again), and it never shows the
-  secrets it keeps (the tunnel's token, the Discord webhook, the password
-  hashes).
+  secrets it keeps (the tunnel's token, the Discord webhooks, the tokens of
+  the Telegram bots, the password hashes).
 - **What comes from the air or from broadcasters' servers** (labels, texts,
   slides, logos, SPI documents, RadioDNS and RadioVIS answers) is not
   trusted: it is shown as text or as a picture, never run, and addresses in
