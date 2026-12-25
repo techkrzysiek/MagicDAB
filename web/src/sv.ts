@@ -653,6 +653,7 @@ export const sv = {
   chg_subchRemoved: "Underkanal borttagen",
   chg_subchChanged: "Underkanal ändrad",
   chg_reconfig: "Omkonfigurering aviserad av multiplexen",
+  chg_reconfig_same: "stationer och underkanaler oförändrade",
   reconf_in: "Omkonfigurering om {n} s",
   reconf_done: "Omkonfigurerad kl. {time}",
   reconf_help: "Multiplexen aviserade en omkonfigurering i FIC, mottagaren byter i samma ram. Ändras:",

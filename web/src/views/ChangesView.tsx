@@ -120,6 +120,7 @@ export default function ChangesView() {
             return (
               <div key={j} className={'change-item ' + c.kind}>
                 <span className="change-kind">{d.title}</span> {d.svc && <b>{d.svc}</b>} <span>{d.arrow}</span>
+                {c.kind === 'reconfig' && !d.arrow && ev.changes.length === 1 && <span className="hint">{t('chg_reconfig_same')}</span>}
                 {admin && c.sid && (
                   <button className="icon-btn change-mute" title={t('chg_mute_service')} aria-label={t('chg_mute_service')} onClick={() => muteService(c.sid!, c.service ?? '')}>
                     <BellOff size={13} />

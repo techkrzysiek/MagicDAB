@@ -1511,6 +1511,15 @@ impl OfdmDemodulator {
         } else {
             (0.0, 1.0)
         };
+        // The null symbol never holds more than the phase reference symbol. It does with the
+        // window early by about the useful part of a symbol: its end has the cyclic prefix of
+        // that symbol, a clear peak of the impulse response right where it should be, and a
+        // data symbol lies where the null symbol is looked for. The peak kept the window there
+        // for good, with nothing decoded. (By the middle carrier of each: an interferer on
+        // some of them, analogue TV, made the two alike.)
+        let mut prs: Vec<f32> = self.active.iter().map(|&b| self.symbols[0][b].norm_sqr()).collect();
+        prs.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+        let null_over = null_valid && noise[mid] >= prs[mid];
         if self.noise_power <= 0.0 {
             self.noise_power = noise_pw;
         } else {
@@ -1948,22 +1957,22 @@ impl OfdmDemodulator {
         self.frames_synced = self.frames_synced.saturating_add(1);
 
         // synchronisation supervision
-        let null_ok = sig_pw > 0.0 && null_pw < 0.5 * sig_pw;
+        let null_ok = sig_pw > 0.0 && null_pw < 0.5 * sig_pw && !null_over;
         // (a weak multiplex fills its null symbol with noise, its phase reference
         // symbol still stands out: 1536 carriers summed in the impulse response)
         let ratio = self.cir_peak_ratio();
-        let prs_ok = weak_sync() && ratio > SYNC_CIR_RATIO;
+        let prs_ok = weak_sync() && ratio > SYNC_CIR_RATIO && !null_over;
         // The signal there (the phase reference symbol's window as strong as in
         // the frames that were fine) but neither a null symbol nor a peak of the
         // impulse response: the window is off the frame, not in a fade (samples
-        // lost on the way shift the frame by more than a realignment takes).
+        // lost on the way shift the frame by more than a realignment takes). As
+        // well with the power of those frames where the null symbol should be.
         // Searched again after OFF_FRAMES of them instead of 8 frames.
         let off_frame = off_frame_check()
             && !null_ok
-            && ratio < OFF_FRAME_CIR
             && self.good_snr >= OFF_FRAME_SNR
             && self.sig_avg > 0.0
-            && sig_pw > OFF_FRAME_POWER * self.sig_avg;
+            && (ratio < OFF_FRAME_CIR && sig_pw > OFF_FRAME_POWER * self.sig_avg || null_over && null_pw > OFF_FRAME_NULL * self.sig_avg);
         self.off_frames = if off_frame { self.off_frames + 1 } else { 0 };
         if null_ok || prs_ok {
             self.sig_avg = if self.sig_avg <= 0.0 { sig_pw } else { self.sig_avg + (sig_pw - self.sig_avg) * 0.1 };
@@ -2689,6 +2698,8 @@ const REALIGN_MIN: i32 = 64;
 const OFF_FRAME_CIR: f32 = 20.0;
 const OFF_FRAME_POWER: f32 = 0.7;
 const OFF_FRAME_SNR: f32 = 6.0;
+/// The same, by the null symbol's window: this much of the power of the frames that were fine.
+const OFF_FRAME_NULL: f32 = 0.5;
 const OFF_FRAMES: u32 = 2;
 
 /// Coherent detection is used while its fourth power coherence is at least
@@ -3401,6 +3412,31 @@ mod parallel_tests {
         }
         let w = watch(noisy(faded));
         assert!(w.losses.is_empty(), "a fade of four frames lost the synchronisation at {:?}", w.losses);
+    }
+
+    /// A receiver that has run for a while, then samples lost that put the window early by
+    /// about the useful part of a symbol: the cyclic prefix of the phase reference symbol
+    /// gives a peak of the impulse response in the right place, and nothing decodes. The
+    /// frame is searched again, beside a carrier of analogue TV in the multiplex as well.
+    #[test]
+    fn the_prefix_of_the_phase_reference_symbol_holds_no_window() {
+        for (noise, tv) in [(0.1, 0.0), (0.2, 0.0), (0.3, 0.0), (0.2, 0.5)] {
+            let mut clean = signal(100, noise);
+            for (i, s) in clean.iter_mut().enumerate() {
+                *s += Complex32::from_polar(tv, (i as f64 * 330.77 / T_U as f64).fract() as f32 * 2.0 * PI);
+            }
+            for early in [1600, 2048, 2400] {
+                let mut v = clean.clone();
+                v.drain(60 * T_F + 30_000..61 * T_F + 30_000 - early);
+                let mut d = OfdmDemodulator::new();
+                d.threads = 1;
+                d.msc_symbols.set(std::iter::empty(), false);
+                let mut w = Watch::default();
+                d.run(&mut Samples(v, 0), &mut w, &AtomicBool::new(false));
+                let end = &w.null_db[w.null_db.len() - 20..];
+                assert!(end.iter().all(|&db| db > 4.0), "noise {noise}, TV {tv}, early by {early}: {end:?}");
+            }
+        }
     }
 
     #[test]

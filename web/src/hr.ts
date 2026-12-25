@@ -653,6 +653,7 @@ export const hr = {
   chg_subchRemoved: "Podkanal uklonjen",
   chg_subchChanged: "Podkanal promijenjen",
   chg_reconfig: "Rekonfiguracija koju je najavio multipleks",
+  chg_reconfig_same: "postaje i podkanali bez promjene",
   reconf_in: "Rekonfiguracija za {n} s",
   reconf_done: "Rekonfigurirano u {time}",
   reconf_help: "Multipleks je u FIC-u najavio rekonfiguraciju, prijemnik se prebacuje u istom okviru. Mijenjaju se:",

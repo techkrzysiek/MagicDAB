@@ -653,6 +653,7 @@ export const fr = {
   chg_subchRemoved: "Sous-canal supprimé",
   chg_subchChanged: "Sous-canal modifié",
   chg_reconfig: "Reconfiguration annoncée par le multiplex",
+  chg_reconfig_same: "stations et sous-canaux inchangés",
   reconf_in: "Reconfiguration dans {n} s",
   reconf_done: "Reconfiguré à {time}",
   reconf_help: "Le multiplex a annoncé une reconfiguration dans son FIC, le récepteur bascule à la même trame. Changent :",

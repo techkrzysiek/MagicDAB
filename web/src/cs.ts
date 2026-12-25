@@ -653,6 +653,7 @@ export const cs = {
   chg_subchRemoved: "Subkanál odebrán",
   chg_subchChanged: "Subkanál změněn",
   chg_reconfig: "Rekonfigurace ohlášená multiplexem",
+  chg_reconfig_same: "stanice a subkanály beze změny",
   reconf_in: "Rekonfigurace za {n} s",
   reconf_done: "Rekonfigurováno v {time}",
   reconf_help: "Multiplex ohlásil ve FIC rekonfiguraci, přijímač se přepne ve stejném rámci. Mění se:",

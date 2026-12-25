@@ -648,9 +648,9 @@ impl AudioDecoder {
         if let Kind::DabPlus { sf, .. } = &mut self.kind {
             // A stream (ETI, EDI) carries the sub-channel at the size it has
             // now, the FIC may still tell the old one: a sub-channel that
-            // shrinks in place takes its new codewords 15 CIFs before the
-            // change (EN 300 401 annex D, case e). Dropped as frames of a
-            // wrong size, they were 0.4 s of silence at every such change.
+            // gets smaller takes its new codewords 15 CIFs before the change
+            // (EN 300 401 clause 6.5). Dropped as frames of a wrong size,
+            // they were 0.4 s of silence at every such change.
             let len = frame.len();
             if len != sf.bitrate() as usize * 3 && len > 0 && len % 24 == 0 {
                 new_superframes(sf, (len / 3) as u16);

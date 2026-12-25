@@ -653,6 +653,7 @@ export const nb = {
   chg_subchRemoved: "Underkanal fjernet",
   chg_subchChanged: "Underkanal endret",
   chg_reconfig: "Rekonfigurering varslet av multiplekset",
+  chg_reconfig_same: "stasjoner og underkanaler er uendret",
   reconf_in: "Rekonfigurering om {n} s",
   reconf_done: "Rekonfigurert kl. {time}",
   reconf_help: "Multiplekset varslet en rekonfigurering i FIC, mottakeren bytter i samme ramme. Endres:",

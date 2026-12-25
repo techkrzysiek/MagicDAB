@@ -51,7 +51,8 @@ struct Snapshot {
 pub struct Change {
     /// serviceAdded, serviceRemoved, label, shortLabel, bitrate, protection, pty, codec,
     /// userApps, ensembleLabel, capacity, linkAdded, linkRemoved, fiAdded, fiRemoved, oeAdded, oeRemoved,
-    /// reconfig (announced in the FIC and switched to: the event has its time)
+    /// reconfig (announced in the FIC and switched to: the event has its time;
+    /// `from` and `to` the stations that change places with it every day)
     pub kind: String,
     pub service: Option<String>,
     pub sid: Option<String>,
@@ -121,6 +122,9 @@ pub struct ReportTx {
 /// A new service name is reported once it has lasted this long: a label
 /// scrolling like an RDS PS never does.
 const LABEL_CONFIRM: std::time::Duration = std::time::Duration::from_secs(60);
+/// A reconfiguration with nothing seen to change waits this long (s) for the names,
+/// which come in their own time.
+const MARK_ALONE: i64 = 45;
 /// A new PTY is reported once it has lasted this long: many stations change it
 /// with the programme (news, then music), flagged as dynamic or not.
 const PTY_CONFIRM: std::time::Duration = std::time::Duration::from_secs(3 * 3600);
@@ -375,6 +379,8 @@ impl ChangeTracker {
         let mut changes = Vec::new();
         let mut keep_label: Vec<String> = Vec::new();
         let mut keep_pty: Vec<String> = Vec::new();
+        // names that go back and forth with an announced reconfiguration, before and after
+        let mut swapped: Vec<(String, String)> = Vec::new();
         let mut first = !self.snapshots.contains_key(&key);
         // the ensemble of another EId heard here last, compared with until the
         // new one is taken (it stays apart while a new structure waits)
@@ -551,23 +557,23 @@ impl ChangeTracker {
                         let pkey = format!("{channel}:{eid:04X}:{sid}");
                         let pty_key = format!("{pkey}:pty");
                         let renamed = o.label != s.label || o.short != s.short;
+                        // a name it has had before: a slot shared by the time of day (one
+                        // station by day, another at night) goes back and forth every day,
+                        // news the first time only
+                        let had = renamed && {
+                            let mux = format!("{:02X}{eid:04X}", ens.ecc.unwrap_or(0));
+                            let events = self.recent.iter().filter(|e| e.channel == channel && e.eid == mux);
+                            let mut names =
+                                events.flat_map(|e| &e.changes).filter(|c| c.kind == "label" && c.sid.as_deref() == Some(sid.as_str()));
+                            names.any(|c| [&c.from, &c.to].into_iter().any(|n| n.as_deref() == Some(s.label.as_str())))
+                        };
+                        if announced.is_some() && had && o.label != s.label {
+                            swapped.push((o.label.clone(), s.label.clone()));
+                        }
                         if renamed && !dynamic.iter().any(|d| format!("{d:04X}") == *sid) {
                             match self.pending_labels.get(&pkey) {
                                 Some((l, sh, t)) if *l == s.label && *sh == s.short => {
                                     if t.elapsed() >= LABEL_CONFIRM {
-                                        // a name it has had before: a slot shared by the time of
-                                        // day (one station by day, another at night) goes back and
-                                        // forth every day, news the first time only
-                                        let mux = format!("{:02X}{eid:04X}", ens.ecc.unwrap_or(0));
-                                        let had = self
-                                            .recent
-                                            .iter()
-                                            .filter(|e| e.channel == channel && e.eid == mux)
-                                            .flat_map(|e| &e.changes)
-                                            .filter(|c| c.kind == "label" && c.sid.as_deref() == Some(sid.as_str()))
-                                            .any(|c| {
-                                                c.from.as_deref() == Some(s.label.as_str()) || c.to.as_deref() == Some(s.label.as_str())
-                                            });
                                         if !(had && o.label != s.label) {
                                             diff("label", o.label.clone(), s.label.clone());
                                             diff("shortLabel", o.short.clone(), s.short.clone());
@@ -676,9 +682,13 @@ impl ChangeTracker {
         // the reconfiguration first, at its time (also with nothing else seen to change)
         let mut time = None;
         if let (Some(t), false) = (announced, first) {
-            self.reconfigured.remove(channel);
-            changes.insert(0, Change { kind: "reconfig".into(), service: None, sid: None, from: None, to: None });
-            time = Some(t);
+            if !changes.is_empty() || !swapped.is_empty() || crate::servicelist::now() - t >= MARK_ALONE {
+                self.reconfigured.remove(channel);
+                let (was, is): (Vec<String>, Vec<String>) = swapped.into_iter().unzip();
+                let names = |v: Vec<String>| (!v.is_empty()).then(|| v.join(", "));
+                changes.insert(0, Change { kind: "reconfig".into(), service: None, sid: None, from: names(was), to: names(is) });
+                time = Some(t);
+            }
         }
         self.record(channel, ens, eid, changes, mute, time)
     }
@@ -2160,11 +2170,14 @@ mod tests {
         let mut again = more.clone();
         again.subchannels.get_mut(&4).unwrap().bitrate = 96;
         assert!(t.observe("8B", &again, true, &[], &mute).is_none());
-        // announced, nothing seen to change: the mark alone
+        // announced, nothing seen to change: the mark alone, once the names had their time
         t.pending_structure.clear();
         t.reconfigured("8B", crate::servicelist::now() - 20);
+        assert!(t.observe("8B", &more, true, &[], &mute).is_none() && t.reconfig_pending("8B"));
+        t.reconfigured("8B", crate::servicelist::now() - MARK_ALONE);
         let ev = t.observe("8B", &more, true, &[], &mute).expect("the mark");
         assert_eq!(ev.changes.iter().map(|c| c.kind.as_str()).collect::<Vec<_>>(), ["reconfig"]);
+        assert_eq!((&ev.changes[0].from, &ev.changes[0].to), (&None, &None));
         // (Discord has nothing to say about it alone)
         assert!(discord_lines(&ev, &PL).is_empty());
         let _ = std::fs::remove_dir_all(dir);
@@ -2407,6 +2420,15 @@ mod tests {
         // the time-shared slot every day: back and forth without a word
         assert!(rename(&mut t, "Day").is_none());
         assert!(rename(&mut t, "Night").is_none());
+        // but with an announced reconfiguration it says what changes places, for the log only
+        t.reconfigured("12A", crate::servicelist::now() - 20);
+        let ev = t.observe("12A", &named("Day"), true, &[], &mute).expect("the mark");
+        assert_eq!(
+            ev.changes.iter().map(|c| (c.kind.as_str(), c.from.as_deref(), c.to.as_deref())).collect::<Vec<_>>(),
+            [("reconfig", Some("Night"), Some("Day"))]
+        );
+        assert!(discord_lines(&ev, &PL).is_empty());
+        t.pending_labels.clear();
         // a name never seen is news again
         assert!(rename(&mut t, "Other").is_some());
         let _ = std::fs::remove_dir_all(dir);

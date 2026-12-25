@@ -275,7 +275,7 @@ impl Viterbi {
     }
 }
 
-/// Reference encoder, used by tests.
+/// The encoder of the mother code: `bits` and the 6 tail bits, 4 bits for each.
 pub fn encode(bits: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity((bits.len() + 6) * 4);
     let mut reg: u8 = 0;

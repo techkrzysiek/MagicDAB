@@ -653,6 +653,7 @@ export const it = {
   chg_subchRemoved: "Sottocanale rimosso",
   chg_subchChanged: "Sottocanale cambiato",
   chg_reconfig: "Riconfigurazione annunciata dal multiplex",
+  chg_reconfig_same: "stazioni e sottocanali invariati",
   reconf_in: "Riconfigurazione tra {n} s",
   reconf_done: "Riconfigurato alle {time}",
   reconf_help: "Il multiplex ha annunciato una riconfigurazione nel FIC, il ricevitore passa nello stesso frame. Cambiano:",

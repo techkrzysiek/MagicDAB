@@ -641,6 +641,7 @@ export const de = {
   chg_subchRemoved: "Unterkanal entfernt",
   chg_subchChanged: "Unterkanal geändert",
   chg_reconfig: "Vom Multiplex angekündigte Rekonfiguration",
+  chg_reconfig_same: "Sender und Unterkanäle unverändert",
   reconf_in: "Rekonfiguration in {n} s",
   reconf_done: "Rekonfiguriert um {time}",
   reconf_help: "Der Multiplex hat im FIC eine Rekonfiguration angekündigt, der Empfänger schaltet im selben Rahmen um. Es ändern sich:",

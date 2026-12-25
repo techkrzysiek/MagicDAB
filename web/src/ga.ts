@@ -642,6 +642,7 @@ export const ga = {
   chg_subchRemoved: "Fochainéal bainte",
   chg_subchChanged: "Fochainéal athraithe",
   chg_reconfig: "Athchumrú fógartha ag an ilphléacsóir",
+  chg_reconfig_same: "stáisiúin agus fochainéil gan athrú",
   reconf_in: "Athchumrú i gceann {n} s",
   reconf_done: "Athchumraithe ag {time}",
   reconf_help: "D'fhógair an t-ilphléacsóir athchumrú ina FIC, athraíonn an glacadóir ag an bhfráma céanna. Ag athrú:",

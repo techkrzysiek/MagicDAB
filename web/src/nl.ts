@@ -653,6 +653,7 @@ export const nl = {
   chg_subchRemoved: "Subkanaal verwijderd",
   chg_subchChanged: "Subkanaal gewijzigd",
   chg_reconfig: "Door de multiplex aangekondigde herconfiguratie",
+  chg_reconfig_same: "stations en subkanalen ongewijzigd",
   reconf_in: "Herconfiguratie over {n} s",
   reconf_done: "Hergeconfigureerd om {time}",
   reconf_help: "De multiplex kondigde in de FIC een herconfiguratie aan, de ontvanger schakelt in hetzelfde frame om. Er veranderen:",
