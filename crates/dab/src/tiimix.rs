@@ -128,6 +128,9 @@ const NO_CODE: f32 = 0.02;
 const MADE: f32 = 0.3;
 const BY_PHASE: f32 = 0.85;
 const RESULTS: usize = 64;
+/// So much of a code's power goes with the phases of the phase reference symbol, at one
+/// delay, or it is no transmitter's (`TiiMix::in_phase`): 0.16 for noise.
+const IN_PHASE: f32 = 0.3;
 /// A code's power stands clear in the frames of a look (over the noise of a carrier).
 const CLEAR_HERE: f32 = 0.8;
 const MADE_AGAIN: usize = 8;
@@ -164,8 +167,13 @@ pub struct Fit {
 impl Fit {
     /// Whether nothing but its transmitter makes the code.
     pub fn certain(&self) -> bool {
-        let more = self.with - self.without - self.unsure;
-        let explains = |least: f32, left: f32| self.with >= least && more >= CLEAR && more >= left * (1.0 - self.without);
+        // (the parts of a comb with less noise than the others come out over the whole of it:
+        // left so, the best without the code left less than nothing to explain, and any that
+        // did a little more passed)
+        let whole = self.with.max(1.0);
+        let (with, without) = (self.with / whole, self.without / whole);
+        let more = with - without - self.unsure / whole;
+        let explains = |least: f32, left: f32| with >= least && more >= CLEAR && more >= left * (1.0 - without);
         self.inside >= MOST || self.outside <= DARK || explains(EXPLAINED, LEFT) || self.outside <= DIM && explains(DIM_EXPLAINED, DIM_LEFT)
     }
 }
@@ -242,6 +250,9 @@ pub struct TiiMix {
     /// The ones to look at, one at a time (`work`).
     queue: VecDeque<(u8, u8)>,
     looking: Option<Looking>,
+    /// How much each carrier counts, and what it lacks of the noise then (`weigh`).
+    weights: Vec<f32>,
+    lacks: Vec<f32>,
     tables: Arc<Tables>,
 }
 
@@ -338,8 +349,16 @@ impl TiiMix {
             codes: Vec::new(),
             queue: VecDeque::new(),
             looking: None,
+            weights: vec![1.0; CARRIERS],
+            lacks: vec![0.0; CARRIERS],
             tables: Arc::new(Tables::new()),
         }
+    }
+
+    /// How much each carrier counts, block by block, and what it lacks of the noise then:
+    /// less where one stands that no transmitter sends.
+    pub fn weigh(&mut self, carriers: Vec<(f32, f32)>) {
+        (self.weights, self.lacks) = carriers.into_iter().unzip();
     }
 
     /// Another signal: nothing of what was seen counts.
@@ -359,15 +378,25 @@ impl TiiMix {
         self.again = true;
     }
 
-    /// Whether a code is a transmitter's own, not made by the stronger ones. None
-    /// until it was looked at.
-    pub fn sent(&self, code: (u8, u8)) -> Option<bool> {
+    /// The looks at a code beside the stronger ones, put together. None until there was one.
+    fn looks(&self, code: (u8, u8)) -> Option<Beside> {
         // (each look counts by its frames, not by the power: the gain changes that)
         let looks = self.made.iter().flat_map(|m| m.codes.iter().map(|b| (m.frames as f32, b))).filter(|(_, b)| b.code == code);
         let sum = looks.fold((0.0, Beside { code, made: 0.0, sent: 0.0 }), |(n, a), (w, b)| {
             (n + w, Beside { code, made: a.made + w * b.made, sent: a.sent + w * b.sent })
         });
-        (sum.0 > 0.0).then(|| Beside { code, made: sum.1.made / sum.0, sent: sum.1.sent / sum.0 }.is_sent())
+        (sum.0 > 0.0).then(|| Beside { code, made: sum.1.made / sum.0, sent: sum.1.sent / sum.0 })
+    }
+
+    /// Whether a code is a transmitter's own, not made by the stronger ones. None
+    /// until it was looked at.
+    pub fn sent(&self, code: (u8, u8)) -> Option<bool> {
+        self.looks(code).map(|l| l.is_sent())
+    }
+
+    /// Whether the carriers of a code have the phases a transmitter gives them.
+    pub fn in_phase(&self, code: (u8, u8)) -> bool {
+        self.looks(code).is_some_and(|l| l.sent >= IN_PHASE)
     }
 
     /// Takes what was made in the frames before, once it is worked out. Gives how far
@@ -423,7 +452,8 @@ impl TiiMix {
                 let first = part[0].delay.unwrap_or(0);
                 for s in part {
                     let d = s.delay.unwrap_or(0) - first;
-                    let mut y: Vec<Complex32> = s.carriers.iter().zip(&carrier).map(|(c, &k)| c * self.tables.turn(k * d)).collect();
+                    let counted = s.carriers.iter().zip(&self.weights).map(|(c, w)| c * w);
+                    let mut y: Vec<Complex32> = counted.zip(&carrier).map(|(c, &k)| c * self.tables.turn(k * d)).collect();
                     let by: Complex32 = comb.iter().map(|&i| y[i].conj() * sum[i]).sum();
                     let phase = if by.norm() > 0.0 { by / by.norm() } else { Complex32::new(1.0, 0.0) };
                     y.iter_mut().zip(&mut sum).for_each(|(y, s)| {
@@ -549,10 +579,11 @@ impl TiiMix {
             .iter()
             .map(|s| {
                 let d = s.delay.unwrap_or(0);
-                std::array::from_fn(|n| s.carriers[comb[n].0] * self.tables.turn(comb[n].1 * d))
+                std::array::from_fn(|n| s.carriers[comb[n].0] * self.weights[comb[n].0] * self.tables.turn(comb[n].1 * d))
             })
             .collect();
-        Some(Case { main: code.0, comb, frames, noise, tables: self.tables.clone() })
+        let lacks = comb.iter().map(|c| noise * self.lacks[c.0]).collect();
+        Some(Case { main: code.0, comb, frames, noise, lacks, tables: self.tables.clone() })
     }
 
     /// The frames with codes put to one delay by the strongest one.
@@ -582,7 +613,7 @@ impl TiiMix {
                         None if own => self.tables.prs[i],
                         None => self.tables.prs[i & !1],
                     };
-                    buf[k.rem_euclid(STEPS as i32) as usize] = self.symbols[parity][n].carriers[i] * by;
+                    buf[k.rem_euclid(STEPS as i32) as usize] = self.symbols[parity][n].carriers[i] * self.weights[i] * by;
                 }
                 self.tables.fft.process(&mut buf);
                 for d in -2 * DELAYS..=2 * DELAYS {
@@ -612,7 +643,7 @@ impl TiiMix {
         let mut sum: Option<Vec<Complex32>> = None;
         for s in self.symbols[parity].range(n.saturating_sub(BEFORE)..n) {
             let d = s.delay?;
-            let y: Vec<Complex32> = comb.iter().map(|&(i, k, _)| s.carriers[i] * self.tables.turn(k * d)).collect();
+            let y: Vec<Complex32> = comb.iter().map(|&(i, k, _)| s.carriers[i] * self.weights[i] * self.tables.turn(k * d)).collect();
             match &mut sum {
                 None => sum = Some(y),
                 Some(sum) => {
@@ -753,8 +784,9 @@ struct Case {
     comb: Vec<(usize, i32, usize)>,
     /// The carriers of the comb, the delay of each frame taken out.
     frames: Vec<[Complex32; 64]>,
-    /// The noise power of a carrier.
+    /// The noise power of a carrier, and how much of it each one lacks (`TiiMix::weigh`).
     noise: f32,
+    lacks: Vec<f32>,
     tables: Arc<Tables>,
 }
 
@@ -828,6 +860,7 @@ impl Case {
             }
         }
         r.iter_mut().for_each(|c| *c /= frames.len() as f32);
+        self.lacks.iter().enumerate().for_each(|(i, l)| r[65 * i].re += l);
         r
     }
 }
@@ -1305,6 +1338,8 @@ mod tests {
         for f in [fit(0.97, 0.95, 0.01), fit(0.78, 0.69, 0.003), fit(0.97, 0.90, 0.04), fit(0.55, 0.10, 0.01)] {
             assert!(!f.certain(), "{f:?}");
         }
+        // (the parts over the whole: as they would be of it)
+        assert!(fit(1.30, 1.00, 0.08).certain() && !fit(1.78, 1.65, 0.076).certain() && !fit(1.52, 1.40, 0.07).certain());
         // (less will do where the other groups are dim, but not nothing)
         let dim = |with, without| Fit { outside: 0.25, ..fit(with, without, 0.002) };
         assert!(dim(0.60, 0.51).certain() && dim(0.78, 0.69).certain());
