@@ -106,7 +106,8 @@ pub struct Meta {
     /// The start in local time, for reading.
     pub started: String,
     pub channel: String,
-    pub frequency: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frequency: Option<u32>,
     /// As the change log writes them: "E2", "7E3A".
     pub ecc: String,
     pub eid: String,

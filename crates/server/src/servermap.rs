@@ -9,7 +9,9 @@ use crate::public::PublicInfo;
 use crate::servicelist::{now, DataEntry, FormatEntry, ServiceList, SubchEntry};
 use crate::spi::SpiStore;
 use crate::txdb::TxDb;
+use crate::view::khz;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
+use magicdab_dab::consts::{channel_order, is_virtual};
 use magicdab_sdr::DeviceConfig;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -343,7 +345,7 @@ impl Snapshot {
             // the ones received last
             ens.sort_by_key(|e| std::cmp::Reverse(e.last_seen));
             ens.truncate(MAX_ENSEMBLES);
-            ens.sort_by_key(|e| (e.frequency, e.eid));
+            ens.sort_by_key(|e| (channel_order(&e.channel), e.frequency, e.eid));
         }
         Snapshot {
             name: s.station_name.trim().to_string(),
@@ -410,11 +412,13 @@ impl Snapshot {
 }
 
 /// Where a channel comes from: the air, an ETI/EDI stream or a recording (a
-/// DX map must not take a stream for reception).
+/// DX map must not take a stream for reception). A virtual channel is a
+/// stream's also once the stream is gone (its changes stay in the change log).
 pub(crate) fn source(s: &Settings, channel: &str) -> &'static str {
     match s.channel_maps.iter().find(|m| m.channel.eq_ignore_ascii_case(channel)) {
         Some(m) if m.file().is_some() => "file",
         Some(m) if crate::etiinput::Source::parse(&m.url).is_some() => "stream",
+        _ if is_virtual(channel) => "stream",
         _ => match s.device {
             DeviceConfig::RawFile { .. } => "file",
             DeviceConfig::None => "stream",
@@ -511,7 +515,7 @@ pub fn stations_payload(s: &Snapshot) -> Value {
             "source": e.source,
             "snr": round(e.snr as f64, 1),
             "lastSeen": e.last_seen,
-            "frequency": e.frequency,
+            "frequency": khz(e.frequency),
             "services": e.stations.iter().map(|v| json!({
                 "sid": format!("{:04X}", v.sid),
                 "ecc": format!("{:02X}", v.ecc),
@@ -1899,6 +1903,40 @@ mod tests {
         ServiceList {
             ensembles: vec![ensemble("5A", 174928, 0x1a2b, 100), ensemble("8C", 199360, 0x1001, 50), ensemble("10C", 213360, 0xce15, 200)],
         }
+    }
+
+    #[test]
+    fn a_virtual_channel_is_never_on_air_for_the_map() {
+        let mut s = settings();
+        s.channel_maps.push(ChannelMap { channel: "N2".into(), url: "edi+tcp://127.0.0.1:9202".into() });
+        let mut l = list();
+        l.ensembles.extend([ensemble("N2", 0, 0xce16, 300), ensemble("N10", 0, 0xce17, 300)]);
+        let mut p = public();
+        p.channel = Some("N2".into());
+        let snap = Snapshot::build(&s, &p, &l, &TxDb::default(), false);
+        let entry = payload(&Target::from_settings(&s), &snap);
+        assert_eq!((entry["now"]["channel"].as_str(), entry["now"]["source"].as_str()), (Some("N2"), Some("stream")));
+        let of = |v: &Value| {
+            v["ensembles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| format!("{} {}", e["channel"], e["source"]).replace('"', ""))
+                .collect::<Vec<_>>()
+        };
+        // (N10: its stream is gone)
+        assert_eq!(of(&entry), ["5A air", "8C file", "10C stream", "N2 stream", "N10 stream"]);
+        let stations = stations_payload(&snap);
+        assert_eq!((of(&stations), &stations["ensembles"][0]["frequency"]), (of(&entry), &json!(174_928)));
+        assert!(stations["ensembles"][3]["frequency"].is_null());
+        assert_eq!((source(&s, "n10"), source(&s, "5B"), source(&s, "10C")), ("stream", "air", "stream"));
+        // (a recording, written there by hand, stays one)
+        s.channel_maps.push(ChannelMap { channel: "N3".into(), url: "file:///a.uff".into() });
+        assert_eq!(source(&s, "N3"), "file");
+        // more than the map takes: the ones received last, the virtual channels still at the end
+        l.ensembles.extend((0..98).map(|i| ensemble("12A", 223_936, i, 250)));
+        let e = Snapshot::build(&s, &p, &l, &TxDb::default(), false).ensembles;
+        assert_eq!((e.len(), e[0].channel.as_str(), e[98].channel.as_str(), e[99].channel.as_str()), (MAX_ENSEMBLES, "12A", "N2", "N10"));
     }
 
     #[test]

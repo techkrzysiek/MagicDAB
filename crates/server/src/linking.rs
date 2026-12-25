@@ -4,7 +4,8 @@
 //! best frequency and antenna with the FM tuner while DAB plays, and deciding
 //! which one is heard (see `linker`).
 
-use crate::linker::{Linker, Measurement, Source};
+use crate::linker::{Found, Linker, Measurement, Snapshot, Source};
+use crossbeam_channel::{bounded, Receiver, Sender};
 use magicdab_dab::audio::AudioStats;
 use magicdab_dab::ensemble::Ensemble;
 use magicdab_dab::receiver::ServiceKey;
@@ -21,6 +22,54 @@ pub enum Mode {
     Auto,
     Dab,
     Fm,
+}
+
+/// The correlations of `Linker`, one at a time on a thread of their own: with
+/// the FM's tempo to find one takes a slow computer more than a second, and
+/// the thread of `Follower::step` hands over the DAB audio.
+struct Correlator {
+    jobs: Option<Sender<Snapshot>>,
+    results: Receiver<(Found, Duration)>,
+    busy: bool,
+    /// The time the last one took.
+    took: Duration,
+    /// Correlations in a row that did not align anything.
+    missed: u32,
+}
+
+impl Correlator {
+    fn new() -> Self {
+        let (jobs, todo) = bounded::<Snapshot>(1);
+        let (done, results) = bounded(1);
+        let thread = std::thread::Builder::new().name("linking".into()).spawn(move || {
+            for job in todo {
+                let t0 = Instant::now();
+                let found = job.search();
+                if done.send((found, t0.elapsed())).is_err() {
+                    break;
+                }
+            }
+        });
+        Correlator { jobs: thread.is_ok().then_some(jobs), results, busy: false, took: Duration::ZERO, missed: 0 }
+    }
+
+    fn start(&mut self, job: Snapshot) {
+        self.busy = self.jobs.as_ref().is_some_and(|j| j.try_send(job).is_ok());
+    }
+
+    fn result(&mut self) -> Option<Found> {
+        let (found, took) = self.results.try_recv().ok()?;
+        self.busy = false;
+        self.took = took;
+        Some(found)
+    }
+
+    /// From the start of one to the next: 2 s, longer where one takes that long,
+    /// and with nothing aligned for a minute (another programme on FM).
+    fn pause(&self) -> Duration {
+        let rest = if self.missed > 25 { Duration::from_secs(10) } else { Duration::from_secs(2) };
+        rest.max(self.took * 2)
+    }
 }
 
 /// What the FM tuner reports, as far as linking is concerned.
@@ -176,6 +225,7 @@ pub struct Follower {
     good_since: Option<Instant>,
     bad_since: Option<Instant>,
     last_measure: Instant,
+    correlator: Correlator,
     /// The last quick measurement of the offset (`Linker::track`).
     last_track: Instant,
     last: Option<Measurement>,
@@ -256,6 +306,7 @@ impl Follower {
             good_since: None,
             bad_since: None,
             last_measure: Instant::now(),
+            correlator: Correlator::new(),
             last_track: Instant::now(),
             last: None,
             history: VecDeque::new(),
@@ -487,20 +538,27 @@ impl Follower {
         if suspended.is_none() && self.reason.starts_with("FM ") {
             self.reason.clear();
         }
-        // correlation every 2 s while the station is tuned
-        if matches!(self.phase, Phase::Locked { .. }) && now.duration_since(self.last_measure) > Duration::from_secs(2) {
-            self.last_measure = now;
-            if let Some(m) = linker.measure(now) {
-                self.history.push_back((now_ms(), m.delay_ms, m.confidence, m.accepted));
-                while self.history.len() > 300 {
-                    self.history.pop_front();
-                }
-                self.last = Some(m);
+        // a correlation every 2 s while the station is tuned, between them the
+        // offset is followed every quarter of a second
+        if let Some(m) = self.correlator.result().and_then(|f| linker.found(f)) {
+            self.correlator.missed = if m.accepted { 0 } else { self.correlator.missed + 1 };
+            self.history.push_back((now_ms(), m.delay_ms, m.confidence, m.accepted));
+            while self.history.len() > 300 {
+                self.history.pop_front();
             }
-        } else if matches!(self.phase, Phase::Locked { .. }) && now.duration_since(self.last_track) >= Duration::from_millis(250) {
-            // between them the offset is followed every quarter of a second
-            self.last_track = now;
-            linker.track();
+            self.last = Some(m);
+        }
+        if matches!(self.phase, Phase::Locked { .. }) {
+            if now.duration_since(self.last_track) >= Duration::from_millis(250) {
+                self.last_track = now;
+                linker.track();
+            }
+            if !self.correlator.busy && now.duration_since(self.last_measure) > self.correlator.pause() {
+                self.last_measure = now;
+                if let Some(job) = linker.snapshot(now) {
+                    self.correlator.start(job);
+                }
+            }
         }
         self.decide(now, linker);
         actions
@@ -813,6 +871,7 @@ impl Follower {
     fn lock(&mut self, khz: u32, antenna: u8, level: f32, pi: u16, now: Instant, linker: &mut Linker) {
         self.phase = Phase::Locked { khz, antenna, since: now, level, wrong_pi: None, weak: None, moved: None };
         linker.set_fm_valid(true);
+        self.correlator.missed = 0;
         let unix = now_ms() / 1000;
         let list = self.known.entry(hex(pi)).or_default();
         list.retain(|k| k.0 != khz);
@@ -984,6 +1043,28 @@ mod tests {
             }
         }
         set
+    }
+
+    #[test]
+    fn a_correlation_runs_beside_the_audio() {
+        let mut l = Linker::new(crate::linker::LinkerConfig::default());
+        l.set_fm_valid(true);
+        l.push_dab(&[0.1; 9600], Instant::now());
+        let mut c = Correlator::new();
+        c.start(l.snapshot(Instant::now()).unwrap());
+        assert!(c.busy);
+        let end = Instant::now() + Duration::from_secs(10);
+        while c.busy && Instant::now() < end {
+            // (too little audio for a result)
+            assert!(c.result().is_none_or(|f| l.found(f).is_none()));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!c.busy);
+        assert_eq!(c.pause(), Duration::from_secs(2));
+        c.took = Duration::from_millis(1500);
+        assert_eq!(c.pause(), Duration::from_secs(3));
+        c.missed = 26;
+        assert_eq!(c.pause(), Duration::from_secs(10));
     }
 
     #[test]

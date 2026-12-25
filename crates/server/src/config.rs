@@ -1,6 +1,7 @@
 //! Persistent settings.
 
 use crate::sysstats::too_slow_for_every_station;
+use magicdab_dab::consts::{canonical_channel, is_cable, is_virtual, BAND_III, CABLE, VIRTUAL};
 use magicdab_dab::tii::TiiMode;
 use magicdab_sdr::{DeviceConfig, GainMode};
 use serde::{Deserialize, Serialize};
@@ -416,6 +417,21 @@ impl ChannelMap {
     }
 }
 
+/// The channel maps as the interface or the API sends them: known channels with
+/// an address. A file goes when `recording` does not take it, or on a virtual
+/// channel (a recording plays as the tuner of its channel); true when one did.
+pub fn channel_maps_from(maps: Vec<ChannelMap>, recording: impl Fn(&str) -> bool) -> (Vec<ChannelMap>, bool) {
+    let mut maps: Vec<ChannelMap> = maps
+        .into_iter()
+        .filter_map(|m| Some(ChannelMap { channel: canonical_channel(&m.channel)?.into(), url: m.url.trim().into() }))
+        .filter(|m| !m.url.is_empty())
+        .collect();
+    let n = maps.len();
+    maps.retain(|m| m.file().is_none_or(|path| !is_virtual(&m.channel) && recording(path)));
+    let refused = maps.len() != n;
+    (maps, refused)
+}
+
 /// The transmitter base of TII: the MagicDAB list, asked of the server map for
 /// the codes heard (txremote.rs), next to the admin's CSV (txdb.rs).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -469,7 +485,7 @@ impl Default for Settings {
             opus_bitrate: 192_000,
             tii_mode: TiiMode::Sensitive,
             tii_log: false,
-            scan_channels: magicdab_dab::consts::BAND_III.iter().map(|(n, _)| n.to_string()).collect(),
+            scan_channels: BAND_III.iter().map(|(n, _)| n.to_string()).collect(),
             cable_channels: false,
             mux_follow: false,
             follow_map: false,
@@ -575,6 +591,24 @@ impl Settings {
         self.update_auto = false;
         self.setup_pending = false;
         serde_json::to_value(&*self).ok() != before
+    }
+
+    /// Whether the receiver may go to a channel: to a cable one when they are
+    /// on, to a virtual one while a stream is mapped to it.
+    pub fn has_channel(&self, channel: &str) -> bool {
+        let Some(c) = canonical_channel(channel) else { return false };
+        if is_virtual(c) {
+            let stream = |m: &ChannelMap| crate::etiinput::Source::parse(&m.url).is_some();
+            return self.channel_maps.iter().any(|m| m.channel.eq_ignore_ascii_case(c) && stream(m));
+        }
+        self.cable_channels || !is_cable(c)
+    }
+
+    /// The channels to choose from, in their order, with the frequency (kHz;
+    /// none: a virtual one).
+    pub fn channels(&self) -> Vec<(&'static str, Option<u32>)> {
+        let band = BAND_III.iter().chain(CABLE).map(|&(n, f)| (n, Some(f)));
+        band.chain(VIRTUAL.iter().map(|&n| (n, None))).filter(|(n, _)| self.has_channel(n)).collect()
     }
 
     /// The position others may see (listeners, the server map, reports):
@@ -949,6 +983,45 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn map(channel: &str, url: &str) -> ChannelMap {
+        ChannelMap { channel: channel.into(), url: url.into() }
+    }
+
+    #[test]
+    fn streams_go_on_any_channel_recordings_on_those_of_the_band() {
+        let recording = |path: &str| path.ends_with(".uff");
+        let taken = |maps: &[ChannelMap]| channel_maps_from(maps.to_vec(), recording);
+        // written as in the band plan, the address trimmed; no channel or no address: left out
+        let sent = [map("n2", " edi+tcp://mux:9000 "), map("10c", "eti+tcp://mux:9001"), map("N20", "edi+tcp://mux:9002"), map("N3", " ")];
+        assert_eq!(taken(&sent), (vec![map("N2", "edi+tcp://mux:9000"), map("10C", "eti+tcp://mux:9001")], false));
+        // a recording plays as the tuner of its channel: not on a virtual one
+        assert_eq!(taken(&[map("5A", "file:///a.uff")]), (vec![map("5A", "file:///a.uff")], false));
+        assert_eq!(taken(&[map("N1", "file:///a.uff"), map("N2", "edi+tcp://mux:9000")]), (vec![map("N2", "edi+tcp://mux:9000")], true));
+        assert_eq!(taken(&[map("5A", "file:///settings.json")]), (vec![], true));
+    }
+
+    #[test]
+    fn a_virtual_channel_is_there_while_a_stream_is_on_it() {
+        let mut s = Settings { channel_maps: Vec::new(), cable_channels: false, ..Default::default() };
+        let names = |s: &Settings| s.channels().iter().map(|(n, _)| *n).collect::<Vec<_>>();
+        assert_eq!(names(&s), BAND_III.iter().map(|(n, _)| *n).collect::<Vec<_>>());
+        assert!(s.has_channel("5a") && !s.has_channel("16A") && !s.has_channel("N1") && !s.has_channel("14A"));
+        // (a file there, written into the settings by hand, is no stream)
+        s.channel_maps = vec![
+            map("N10", "edi+tcp://mux:9000"),
+            map("N2", "eti+tcp://mux:9001"),
+            map("N3", "file:///a.uff"),
+            map("5B", "edi+tcp://mux:9002"),
+        ];
+        s.cable_channels = true;
+        assert!(s.has_channel("n10") && s.has_channel("16A") && !s.has_channel("N1") && !s.has_channel("N3"));
+        // after all the others, by number, without a frequency
+        let list = s.channels();
+        assert_eq!(list.len(), BAND_III.len() + CABLE.len() + 2);
+        assert_eq!((list[0], list[list.len() - 3]), (("5A", Some(174_928)), ("17D", Some(264_064))));
+        assert_eq!(list[list.len() - 2..], [("N2", None), ("N10", None)]);
+    }
 
     #[test]
     fn files_and_devices_the_interface_may_name() {

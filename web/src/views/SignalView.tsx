@@ -731,7 +731,7 @@ export default function SignalView() {
         ) : null}
         <span>
           <span className="k">{t('frequency')}</span>
-          {state ? `${state.frequency} kHz` : ''}
+          {state?.frequency ? `${state.frequency} kHz` : ''}
         </span>
         {!dongle && (
           <span>

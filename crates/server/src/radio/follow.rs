@@ -201,7 +201,8 @@ impl Radio {
         let ids = &self.follow_ids;
         let mut out: Vec<Candidate> = Vec::new();
         let mut add = |c: Candidate| {
-            if !self.settings.cable_channels && is_cable(&c.channel) {
+            // (a cable channel while they are off, a virtual one without a stream)
+            if !self.settings.has_channel(&c.channel) {
                 return;
             }
             if let Some(e) = out.iter_mut().find(|x| x.channel == c.channel) {

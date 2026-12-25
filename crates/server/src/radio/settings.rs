@@ -266,7 +266,7 @@ impl Radio {
         // a receiver kept on one channel, one station (null or empty: none)
         let mut locks = false;
         if let Some(v) = s.get("lockChannel") {
-            self.settings.lock_channel = v.as_str().map(|c| c.trim().to_uppercase()).filter(|c| channel_frequency(c).is_some());
+            self.settings.lock_channel = v.as_str().and_then(canonical_channel).map(str::to_string);
             locks = true;
         }
         if let Some(v) = s.get("lockService") {
@@ -325,20 +325,16 @@ impl Radio {
             }
         }
         if let Some(v) = s.get("channelMaps") {
-            if let Ok(mut maps) = serde_json::from_value::<Vec<config::ChannelMap>>(v.clone()) {
-                for m in maps.iter_mut() {
-                    m.channel = m.channel.to_uppercase();
-                    m.url = m.url.trim().to_string();
-                }
-                maps.retain(|m| channel_frequency(&m.channel).is_some() && !m.url.is_empty());
+            if let Ok(maps) = serde_json::from_value::<Vec<config::ChannelMap>>(v.clone()) {
                 // (a recording mapped to a channel: a file that is one)
-                let n = maps.len();
-                maps.retain(|m| m.file().is_none_or(|path| self.recording_allowed(path)));
-                if maps.len() != n {
+                let (maps, refused) = config::channel_maps_from(maps, |path| self.recording_allowed(path));
+                if refused {
                     log::warn!("client {client}: a file mapped to a channel is not taken as a recording");
                     self.notice(client, "error", "recording_refused");
                 }
-                let cur = self.channel.clone();
+                // (nowhere so far, no stream to go to: its fixed channel, else the first one mapped)
+                let first = || self.fixed_channel.clone().or_else(|| maps.first().map(|m| m.channel.clone()));
+                let cur = self.channel.clone().or_else(first);
                 // (a stream or a recording)
                 let before = cur.as_deref().map(|c| (self.mapped_source(c), self.mapped_file(c)));
                 let was_mapped = self.mapped_channels();
@@ -359,7 +355,9 @@ impl Radio {
                 if before != after {
                     if let Some(c) = cur {
                         self.channel = None;
-                        if !self.tune(&c) && !self.mapped_channels().first().cloned().is_some_and(|first| self.tune(&first)) {
+                        // (a virtual channel without its stream is none: a tuner goes on elsewhere)
+                        let next = if self.has_tuner() { Some(self.first_channel()) } else { self.mapped_channels().first().cloned() };
+                        if !self.tune(&c) && !next.is_some_and(|next| self.tune(&next)) {
                             // nothing left to receive (no tuner): the stream or
                             // recording of the channel stops, or it would bring
                             // its multiplex back into the station list

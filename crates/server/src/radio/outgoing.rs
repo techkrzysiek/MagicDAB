@@ -146,7 +146,7 @@ impl Radio {
         json!({
             "type": "state",
             "channel": self.channel,
-            "frequency": self.frequency,
+            "frequency": view::khz(self.frequency),
             "device": dev,
             // why the tuner does not work, as a kind (the error itself, with
             // hosts or paths, is the admin's: the log)
@@ -259,10 +259,7 @@ impl Radio {
             "noTuner": matches!(self.settings.device, DeviceConfig::None),
             // (the dead zone: others see none, or a made-up one; radio/gps.rs)
             "location": if self.hub.is_admin(client) { self.settings.location.clone() } else { self.settings.public_location() },
-            "channels": magicdab_dab::consts::channels(self.settings.cable_channels)
-                .iter()
-                .map(|(n, f)| json!({"name": n, "frequency": f}))
-                .collect::<Vec<_>>(),
+            "channels": self.settings.channels().iter().map(|(n, f)| json!({"name": n, "frequency": f})).collect::<Vec<_>>(),
             "txdb": { "count": self.txdb.count, "updated": self.txdb.updated, "remote": self.txdb.remote_count(), "magicdab": self.settings.txdb.magicdab, "sources": self.txremote.sources() },
             "opusBitrate": self.settings.opus_bitrate,
             // a tuning password exists, this client gave it; the channels of the listeners (empty: all)
@@ -280,7 +277,11 @@ impl Radio {
     }
 
     pub(super) fn service_list_json(&self) -> Value {
-        json!({"type": "serviceList", "ensembles": self.service_list.ensembles})
+        let mut v = json!({"type": "serviceList", "ensembles": self.service_list.ensembles});
+        for e in v["ensembles"].as_array_mut().into_iter().flatten() {
+            e["frequency"] = json!(e["frequency"].as_u64().and_then(|f| view::khz(f as u32)));
+        }
+        v
     }
 
     /// The transmitters this receiver heard (the TII codes of the station list,

@@ -151,7 +151,7 @@ impl Radio {
     /// The fixed channel and station of the settings, now: the receiver goes
     /// there, its listeners with it.
     pub(super) fn apply_locks(&mut self) {
-        self.channel_arg = self.settings.lock_channel.clone().filter(|c| channel_frequency(c).is_some());
+        self.channel_arg = self.settings.lock_channel.clone().filter(|c| canonical_channel(c).is_some());
         self.service_lock = self.settings.lock_service.as_deref().and_then(|s| u32::from_str_radix(s, 16).ok()).filter(|s| *s != 0);
         log::info!(
             "fixed channel {}, fixed station {}",
@@ -280,16 +280,16 @@ impl Radio {
     }
 
     pub(super) fn tune(&mut self, channel: &str) -> bool {
-        let Some(freq) = channel_frequency(channel) else { return false };
-        // (the cable channels only when the settings allow them)
-        if magicdab_dab::consts::is_cable(channel) && !self.settings.cable_channels {
+        // (the cable channels only when the settings allow them, a virtual one only
+        // with a stream: it is never for the tuner)
+        if !self.settings.has_channel(channel) {
             return false;
         }
         self.last_audio.clear();
         self.sync_lost_at = None;
         self.first_sync = None;
         self.first_audio_logged = false;
-        let Some(channel) = magicdab_dab::consts::canonical_channel(channel).map(str::to_string) else { return false };
+        let Some(channel) = canonical_channel(channel).map(str::to_string) else { return false };
         if self.fixed_channel.as_deref().is_some_and(|f| f != channel) {
             return false;
         }
@@ -305,7 +305,10 @@ impl Radio {
         {
             return true;
         }
-        log::info!("tuning to {channel} ({:.3} MHz)", freq as f64 / 1000.0);
+        // (0: a virtual channel has none)
+        let freq = channel_frequency(&channel).unwrap_or(0);
+        let mhz = view::khz(freq).map(|f| format!(" ({:.3} MHz)", f as f64 / 1000.0)).unwrap_or_default();
+        log::info!("tuning to {channel}{mhz}");
         self.observe_fig_cache();
         for k in self.decoding.drain() {
             self.rx.send(RxCommand::StopService(k));

@@ -4,7 +4,7 @@ import { useStore, load, save, useChannelAllowed, fixedChannelOf } from '../stor
 import { useT } from '../i18n'
 import { Logo, FavStar, ListenerCount, SignalBars, Tip, scrollIntoList } from '../components/common'
 import { selectService, tune, tuningLocked } from '../actions'
-import { ageShort, componentLabel, dlsKey, fullSid, hex, secondaries } from '../util'
+import { ageShort, channelOrder, componentLabel, dlsKey, fullSid, hex, secondaries } from '../util'
 import type { EnsembleEntry, SecondaryEntry, ServiceEntry } from '../types'
 
 /** "DAB+, HE-AAC v2": the kind of the service and its codec where known (DAB is always MP2). */
@@ -234,7 +234,7 @@ export function StationBrowser({ full, panel }: { full?: boolean; panel?: boolea
         }
       }
     }
-    for (const st of map.values()) st.muxes.sort((a, b) => b.lastSeen - a.lastSeen || a.channel.localeCompare(b.channel))
+    for (const st of map.values()) st.muxes.sort((a, b) => b.lastSeen - a.lastSeen || channelOrder(a.channel) - channelOrder(b.channel))
     return [...map.values()].sort((a, b) => a.label.localeCompare(b.label))
   }, [serviceList, allowed, ensemble.channel])
 
@@ -372,13 +372,13 @@ export function StationBrowser({ full, panel }: { full?: boolean; panel?: boolea
                 <div className="st-name">{s.label || s.sidHex}</div>
                 <div className="st-sub">{dlsAll[s.sid] ? <span className="st-dls">{dlsAll[s.sid]}</span> : <span className="hint">{fullSid(s)}</span>}</div>
               </div>
+              <ListenerCount sid={s.sid} />
               {(stationOf(s.sid, s.ecc)?.muxes.length ?? 0) > 1 && (
                 <span className="st-more" title={t('tap_again_mux')}>
                   <ArrowLeftRight size={13} />
                   {(stationOf(s.sid, s.ecc)?.muxes.length ?? 1) - 1}
                 </span>
               )}
-              <ListenerCount sid={s.sid} />
               <FavStar sid={s.sid} />
             </li>,
             ...secondaries(s).map((c) => {

@@ -1,6 +1,7 @@
 //! Persistent list of received ensembles and services (band scan results).
 
 use magicdab_dab::audio::AudioFormat;
+use magicdab_dab::consts::channel_order;
 use magicdab_dab::ensemble::{Ensemble, Service};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -110,6 +111,7 @@ fn scrambled(s: &Service) -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct EnsembleEntry {
     pub channel: String,
+    /// kHz; 0: a virtual channel.
     pub frequency: u32,
     pub eid: u16,
     pub ecc: u8,
@@ -409,7 +411,7 @@ impl ServiceList {
     }
 
     pub fn sort(&mut self) {
-        self.ensembles.sort_by(|a, b| a.frequency.cmp(&b.frequency).then(a.eid.cmp(&b.eid)));
+        self.ensembles.sort_by_key(|e| (channel_order(&e.channel), e.frequency, e.eid));
     }
 
     /// The audio of a station as decoded, kept with it. True when the list changed.
@@ -582,6 +584,15 @@ mod tests {
             Service { sid: 0xE1C0_0001, is_data: true, label, components: vec![component(3, 9, &[7], Some(1))], ..Default::default() },
         );
         e
+    }
+
+    #[test]
+    fn multiplexes_of_virtual_channels_come_after_the_others() {
+        let mut l = ServiceList::default();
+        for (ch, khz) in [("N10", 0), ("13F", 239_200), ("N2", 0), ("5A", 174_928), ("17D", 264_064), ("9D", 208_064)] {
+            assert!(l.update(ch, khz, &mux(), 0.0));
+        }
+        assert_eq!(l.ensembles.iter().map(|e| e.channel.as_str()).collect::<Vec<_>>(), ["5A", "9D", "13F", "17D", "N2", "N10"]);
     }
 
     #[test]

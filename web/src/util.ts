@@ -22,15 +22,25 @@ export function ensembleEntry(list: EnsembleEntry[], eid: string, channels: (str
   return found.find((e) => channels.includes(e.channel)) ?? found[0] ?? null
 }
 
-/** Order of a DAB channel in the band (5A ... 13F), unknown last. */
+/** The channels for ETI/EDI streams only (consts.rs VIRTUAL): N1 ... N19, no frequency. */
+export const VIRTUAL_CHANNELS = Array.from({ length: 19 }, (_, i) => `N${i + 1}`)
+
+export const isVirtual = (ch: string) => VIRTUAL_CHANNELS.includes(ch)
+
+/** Order of a DAB channel in the band (5A ... 13F), then N1 ... N19, unknown last. */
 export function channelOrder(ch: string | null | undefined): number {
   const m = /^(\d+)([A-F])$/.exec(ch ?? '')
-  return m ? Number(m[1]) * 10 + m[2].charCodeAt(0) - 65 : 1000
+  if (m) return Number(m[1]) * 10 + m[2].charCodeAt(0) - 65
+  const n = VIRTUAL_CHANNELS.indexOf(ch ?? '')
+  return n < 0 ? 1000 : 500 + n
 }
 
-export function mhz(khz: number) {
-  return (khz / 1000).toFixed(3)
+/** Nothing for a channel without a frequency (N1 ... N19). */
+export function mhz(khz: number | null | undefined) {
+  return khz ? (khz / 1000).toFixed(3) : ''
 }
+
+export const withMhz = (khz: number | null | undefined) => (khz ? `${mhz(khz)} MHz` : '')
 
 /** Power in kW as the database has it: 7.94, not 7.940000057220459 (a 32-bit float). */
 export function kw(v: number) {
@@ -61,7 +71,7 @@ export function fullSid(s: Service) {
   return (s.ecc ? hex(s.ecc, 2) : '') + hex(s.sid)
 }
 
-export function channelForKhz(channels: { name: string; frequency: number }[] | undefined, khz: number) {
+export function channelForKhz(channels: { name: string; frequency: number | null }[] | undefined, khz: number) {
   return channels?.find((c) => c.frequency === khz)?.name ?? ''
 }
 

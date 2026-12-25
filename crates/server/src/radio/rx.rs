@@ -653,7 +653,7 @@ pub(super) fn tii_view(
             .filter(|t| ecc.map(|e| t.ecc == 0 || t.ecc == e).unwrap_or(true))
             .map(|t| json!({"code": null, "location": t.location, "lat": t.lat, "lon": t.lon, "power": t.power_kw, "frequency": t.frequency, "src": t.src, "url": t.url})),
     );
-    json!({"type": "tii", "codes": codes, "known": known, "eid": format!("{eid:04X}"), "frequency": frequency})
+    json!({"type": "tii", "codes": codes, "known": known, "eid": format!("{eid:04X}"), "frequency": view::khz(frequency)})
 }
 
 /// The codes as a DX recording keeps them: [main, sub, level dB, margin dB, own SNR dB or null].

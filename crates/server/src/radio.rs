@@ -22,7 +22,7 @@ use crate::txdb::{distance_azimuth, TxDb};
 use crate::view::{self, LongLabels};
 use crossbeam_channel::{Receiver, Sender};
 use magicdab_dab::audio::{AudioFormat, AudioStats};
-use magicdab_dab::consts::{channel_frequency, T_G};
+use magicdab_dab::consts::{canonical_channel, channel_frequency, channel_order, is_virtual, T_G};
 use magicdab_dab::dls::DynamicLabel;
 use magicdab_dab::ensemble::{DabTime, Ensemble};
 use magicdab_dab::receiver::{ReceiverHandle, RxCommand, RxEvent, ServiceKey, SignalInfo};
@@ -720,7 +720,7 @@ impl Radio {
             main_service,
             scan: None,
             gain_seek,
-            channel_arg: fixed_channel.filter(|c| channel_frequency(c).is_some()),
+            channel_arg: fixed_channel.filter(|c| canonical_channel(c).is_some()),
             fixed_channel: None,
             tcp_tuner: None,
             fig_cache,
@@ -861,9 +861,8 @@ impl Radio {
                     None
                 }
             })
-            .or_else(|| self.settings.last_channel.clone())
-            .or_else(|| self.service_list.ensembles.first().map(|e| e.channel.clone()))
-            .unwrap_or_else(|| "5C".into());
+            .or_else(|| self.settings.last_channel.clone().filter(|c| self.settings.has_channel(c)))
+            .unwrap_or_else(|| self.first_channel());
         self.tune(&start_channel);
         // (without a working input - a stick not plugged in, a driver not
         // started yet - it would find nothing: it starts once the input works)
@@ -908,6 +907,12 @@ impl Radio {
         }
         self.device.stop();
         self.save_state();
+    }
+
+    /// Where a receiver starts that was nowhere yet: at the first multiplex of the station list.
+    fn first_channel(&self) -> String {
+        let mut channels = self.service_list.ensembles.iter().map(|e| &e.channel);
+        channels.find(|c| self.settings.has_channel(c)).cloned().unwrap_or_else(|| "5C".into())
     }
 
     // ------------------------------------------------------------------ client commands
@@ -1741,8 +1746,8 @@ impl Radio {
         }
         // reconnect devices whose stream ended or that deliver no samples (stick
         // unplugged or reset, USB stall, server gone), and network devices that
-        // deliver only empty samples
-        if self.device_running && !matches!(self.input, DeviceConfig::RawFile { .. } | DeviceConfig::None) {
+        // deliver only empty samples (not on a virtual channel: nothing to start them on)
+        if self.device_running && self.frequency > 0 && !matches!(self.input, DeviceConfig::RawFile { .. } | DeviceConfig::None) {
             let connected = self.device.status().connected;
             let quiet = now_ms().saturating_sub(self.samples_at.load(Ordering::Relaxed)) > 3000;
             if !quiet {

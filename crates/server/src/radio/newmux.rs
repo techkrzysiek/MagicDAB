@@ -181,8 +181,11 @@ impl Radio {
         );
         let Some(ev) = self.changes.attach_report(p.time, &p.channel, &p.ev_eid, report) else { return };
         self.hub.broadcast_all(text(&json!({"type": "changeReport", "event": ev})));
-        // (to the map again, now with its report: the map's message waits for it)
-        self.server_map.send_changes([&ev]);
+        // (to the map again, now with its report: the map's message waits for it; one
+        // from the air only, as the event itself: observe_changes)
+        if crate::servermap::source(&self.settings, &ev.channel) == "air" {
+            self.server_map.send_changes([&ev]);
+        }
         // (the address on the map, else of the tunnel: for the link to the recording)
         let base = crate::servermap::Target::from_settings(&self.settings).url;
         changes::report_all(&changes::Hook::all(&self.settings), base.as_deref(), &ev, &p.posted);

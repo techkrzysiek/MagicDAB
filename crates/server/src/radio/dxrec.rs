@@ -89,7 +89,8 @@ impl Radio {
     /// that transmitter within FAR_AGAIN. True when it started.
     pub(super) fn dxrec_far(&mut self, heard: &[(u8, u8)]) -> bool {
         let cfg = &self.settings.dx_record;
-        if !cfg.far || self.dxrec.active.is_some() {
+        // (a virtual channel: nothing there comes from anywhere)
+        if !cfg.far || self.dxrec.active.is_some() || self.channel.as_deref().is_some_and(is_virtual) {
             return false;
         }
         let (Some(loc), Some(eid), Some(channel)) = (self.settings.location.as_ref(), self.ensemble.eid, self.channel.clone()) else {
@@ -171,7 +172,7 @@ impl Radio {
         let meta = Meta {
             time: now(),
             channel: channel.clone(),
-            frequency: self.frequency,
+            frequency: view::khz(self.frequency),
             ecc: format!("{:02X}", ens.ecc.unwrap_or(0)),
             eid: format!("{eid:04X}"),
             label: ens.label.as_ref().map(|l| l.text.trim().to_string()).unwrap_or_default(),
@@ -514,8 +515,8 @@ impl Radio {
         let channel = meta
             .as_ref()
             .map(|m| m.channel.clone())
-            .filter(|c| channel_frequency(c).is_some())
-            .or_else(|| name.split('_').nth(2).filter(|c| channel_frequency(c).is_some()).map(|c| c.to_string()))
+            .filter(|c| canonical_channel(c).is_some())
+            .or_else(|| name.split('_').nth(2).filter(|c| canonical_channel(c).is_some()).map(|c| c.to_string()))
             .unwrap_or_else(|| "5A".into());
         let key = sid.map(|sid| ServiceKey { sid, scids: 0 });
         let id = self.slots.next_id();

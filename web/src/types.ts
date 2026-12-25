@@ -2,7 +2,8 @@
 
 export interface ChannelInfo {
   name: string
-  frequency: number
+  /** kHz; null: a channel for ETI/EDI streams only (N1 to N19, there while a stream is on it) */
+  frequency: number | null
 }
 
 export interface Hello {
@@ -126,7 +127,7 @@ export interface ScanState {
 
 export interface RadioState {
   channel: string | null
-  frequency: number
+  frequency: number | null
   device: DeviceStatus
   /** why the tuner does not work (radio/outgoing.rs device_problem), null when it does */
   deviceProblem?:
@@ -186,7 +187,7 @@ export interface DxRecording {
   name: string
   time: number
   channel: string
-  frequency: number
+  frequency?: number
   ecc: string
   eid: string
   label: string
@@ -371,7 +372,7 @@ export interface Linkage {
 export interface Ensemble {
   valid: boolean
   channel: string | null
-  frequency: number
+  frequency: number | null
   eid?: number
   eidHex?: string
   ecc?: number | null
@@ -427,7 +428,7 @@ export interface SecondaryEntry {
 
 export interface EnsembleEntry {
   channel: string
-  frequency: number
+  frequency: number | null
   eid: number
   ecc: number
   label: string
@@ -682,7 +683,7 @@ export interface TiiState {
   /** the multiplex's transmitters of the lists (code null: a site the CSV has without a TII code) */
   known: { code: string | null; location: string; lat: number; lon: number; power: number; frequency: number; src?: string | null; url?: string | null }[]
   eid: string
-  frequency: number
+  frequency: number | null
 }
 
 export interface LogLine {

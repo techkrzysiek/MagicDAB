@@ -8,6 +8,11 @@ use std::collections::HashMap;
 
 pub type LongLabels = HashMap<(u8, u32, u8), String>;
 
+/// The frequency of a channel (kHz) as it goes out: none for a channel without one (0 inside).
+pub fn khz(frequency: u32) -> Option<u32> {
+    (frequency > 0).then_some(frequency)
+}
+
 fn hex16(v: u32) -> String {
     format!("{v:04X}")
 }
@@ -233,7 +238,7 @@ pub fn service(ens: &Ensemble, labels: &LongLabels, s: &Service) -> Value {
 
 pub fn ensemble(ens: &Ensemble, labels: &LongLabels, channel: Option<&str>, frequency: u32) -> Value {
     let Some(eid) = ens.eid else {
-        return json!({ "valid": false, "channel": channel, "frequency": frequency });
+        return json!({ "valid": false, "channel": channel, "frequency": khz(frequency) });
     };
     let country = ens.ecc.and_then(|e| tables::country(e, (eid >> 12) as u8));
     let mut services: Vec<Value> = ens.services.values().map(|s| service(ens, labels, s)).collect();
@@ -337,7 +342,7 @@ pub fn ensemble(ens: &Ensemble, labels: &LongLabels, channel: Option<&str>, freq
     json!({
         "valid": true,
         "channel": channel,
-        "frequency": frequency,
+        "frequency": khz(frequency),
         "eid": eid,
         "eidHex": hex16(eid as u32),
         "ecc": ens.ecc,
@@ -368,6 +373,15 @@ pub fn ensemble(ens: &Ensemble, labels: &LongLabels, channel: Option<&str>, freq
 mod tests {
     use super::*;
     use magicdab_dab::ensemble::{FrequencyEntry, LinkageSet};
+
+    #[test]
+    fn a_channel_without_a_frequency_has_none() {
+        let mut ens = Ensemble::default();
+        let sent = |ens: &Ensemble, ch, khz| ensemble(ens, &LongLabels::new(), Some(ch), khz)["frequency"].clone();
+        assert_eq!((sent(&ens, "5A", 174_928), sent(&ens, "N1", 0)), (json!(174_928), Value::Null));
+        ens.eid = Some(0x1234);
+        assert_eq!((sent(&ens, "5A", 174_928), sent(&ens, "N1", 0)), (json!(174_928), Value::Null));
+    }
 
     #[test]
     fn an_am_fm_link_shows_its_am_frequencies() {

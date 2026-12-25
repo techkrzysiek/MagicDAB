@@ -94,20 +94,40 @@ pub const CABLE: &[(&str, u32)] = &[
     ("17D", 264_064),
 ];
 
+/// Channels only for ETI / EDI streams, beside the band: they have no frequency,
+/// nothing is tuned to them or scanned there over the air.
+pub const VIRTUAL: &[&str] =
+    &["N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "N10", "N11", "N12", "N13", "N14", "N15", "N16", "N17", "N18", "N19"];
+
 /// The channels of a receiver: Band III, with `cable` the cable ones too.
 pub fn channels(cable: bool) -> Vec<(&'static str, u32)> {
     BAND_III.iter().chain(CABLE.iter().filter(|_| cable)).copied().collect()
 }
 
-/// A channel of Band III or of cable by any spelling ("10c"), as the band plan writes it.
+/// The names of all channels, in their order: Band III, cable, the virtual ones.
+fn names() -> impl Iterator<Item = &'static str> {
+    BAND_III.iter().chain(CABLE).map(|&(n, _)| n).chain(VIRTUAL.iter().copied())
+}
+
+/// A channel (of Band III, of cable or a virtual one) by any spelling ("10c"), as it is written.
 pub fn canonical_channel(name: &str) -> Option<&'static str> {
-    BAND_III.iter().chain(CABLE).find(|(n, _)| n.eq_ignore_ascii_case(name.trim())).map(|&(n, _)| n)
+    names().find(|n| n.eq_ignore_ascii_case(name.trim()))
+}
+
+/// The place of a channel in a list: by frequency, then the virtual ones by number, unknown ones last.
+pub fn channel_order(name: &str) -> usize {
+    names().position(|n| n.eq_ignore_ascii_case(name)).unwrap_or(usize::MAX)
 }
 
 pub fn is_cable(name: &str) -> bool {
     CABLE.iter().any(|(n, _)| n.eq_ignore_ascii_case(name))
 }
 
+pub fn is_virtual(name: &str) -> bool {
+    VIRTUAL.iter().any(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// The centre frequency of a channel in kHz (none: an unknown or a virtual one).
 pub fn channel_frequency(name: &str) -> Option<u32> {
     BAND_III.iter().chain(CABLE).find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|&(_, f)| f)
 }
@@ -245,6 +265,27 @@ mod tests {
         assert_eq!((canonical_channel("16a"), canonical_channel(" 12c "), canonical_channel("18A")), (Some("16A"), Some("12C"), None));
         assert_eq!((channel_frequency("17D"), channel_name(251_936)), (Some(264_064), Some("16A")));
         assert!(is_cable("16b") && !is_cable("13F"));
+    }
+
+    #[test]
+    fn virtual_channels_have_no_frequency_and_come_last() {
+        assert_eq!((VIRTUAL.len(), VIRTUAL.first(), VIRTUAL.last()), (19, Some(&"N1"), Some(&"N19")));
+        for (i, n) in VIRTUAL.iter().enumerate() {
+            assert_eq!((*n, canonical_channel(n), channel_frequency(n)), (format!("N{}", i + 1).as_str(), Some(*n), None));
+            assert!(is_virtual(n) && !is_cable(n));
+        }
+        assert_eq!(
+            (canonical_channel(" n7 "), canonical_channel("N0"), canonical_channel("N20"), canonical_channel("N")),
+            (Some("N7"), None, None, None)
+        );
+        // (10N to 12N of older band plans are none of them)
+        assert!(is_virtual("n19") && !is_virtual("10N") && !is_virtual("5A"));
+        assert_eq!(channel_name(0), None);
+        // a tuner knows nothing of them
+        assert!(!channels(true).iter().any(|(n, _)| is_virtual(n)));
+        let mut order = vec!["N10", "17D", "?", "N2", "13F", "n1", "5A", "10A", "16A", "9D"];
+        order.sort_by_key(|c| channel_order(c));
+        assert_eq!(order, ["5A", "9D", "10A", "13F", "16A", "17D", "n1", "N2", "N10", "?"]);
     }
 
     #[test]

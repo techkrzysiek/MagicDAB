@@ -102,6 +102,12 @@ impl Radio {
             }
             list
         };
+        // (a virtual channel is not on the air: a band scan takes those with a stream,
+        // as it takes a stream on a channel of the band; a DX scan none)
+        channels.retain(|c| !is_virtual(c));
+        if dx.is_none() {
+            channels.extend(self.settings.channels().iter().filter(|(n, _)| is_virtual(n)).map(|(n, _)| n.to_string()));
+        }
         if matches!(self.settings.device, DeviceConfig::None) {
             channels = self.mapped_channels();
             if channels.is_empty() {
@@ -126,9 +132,9 @@ impl Radio {
         // a listener scans only the channels they may tune to
         if !only.is_empty() {
             channels.retain(|c| crate::access::channel_allowed(&only, c));
-            if channels.is_empty() {
-                return false;
-            }
+        }
+        if channels.is_empty() {
+            return false;
         }
         // a background or DX scan over the air: passes in a new order, most of
         // them without the strong locals
@@ -235,7 +241,11 @@ impl Radio {
         });
         if let Some((ch, svc)) = return_to {
             self.channel = None;
-            self.tune(&ch);
+            if !self.tune(&ch) {
+                // (its stream went meanwhile)
+                let first = self.first_channel();
+                self.tune(&first);
+            }
             self.main_service = svc;
             if let Some(k) = svc {
                 for id in self.hub.ids_in(0) {
@@ -702,7 +712,7 @@ impl Radio {
                     .map(|t| crate::localtime::at(t).format("%Y-%m-%d %H:%M:%S").to_string())
                     .unwrap_or_default(),
                 r.channel,
-                r.frequency,
+                view::khz(r.frequency).map(|f| f.to_string()).unwrap_or_default(),
                 r.ueid,
                 r.label,
                 r.services,
@@ -745,7 +755,7 @@ fn scan_log_json(results: &[DxResult], started: i64, rx: Option<&crate::config::
         if last != Some(key) {
             last = Some(key);
             tx.push(json!({
-                "timestamp": time(r.time), "frequency": r.frequency, "ueid": r.ueid, "label": r.label,
+                "timestamp": time(r.time), "frequency": view::khz(r.frequency), "ueid": r.ueid, "label": r.label,
                 "snr": r.snr, "numServices": r.services, "channel": r.channel, "tii": [],
             }));
         }

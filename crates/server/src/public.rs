@@ -124,7 +124,8 @@ pub fn api(p: &PublicInfo) -> Value {
     let tx = p.tx.clone().unwrap_or_default();
     json!({
         "pi": p.sid.map(|s| format!("{:04X}", s & 0xFFFF)).unwrap_or_else(|| "?".into()),
-        "freq": format!("{:.3}", p.frequency_khz as f64 / 1000.0),
+        // (empty on a channel without one: ETI/EDI on N1 to N19)
+        "freq": crate::view::khz(p.frequency_khz).map(|f| format!("{:.3}", f as f64 / 1000.0)).unwrap_or_default(),
         "sig": ((p.snr as f64) * 10.0).round() / 10.0,
         "sigRaw": "",
         "sigTop": ((p.snr as f64) * 10.0).round() / 10.0,

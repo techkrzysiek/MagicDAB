@@ -1920,7 +1920,6 @@ input[type='range'] {
   gap: 3px;
   flex: none;
   padding: 1px 7px;
-  margin-right: 4px;
   border-radius: 10px;
   background: var(--highlight);
   color: var(--accent);
@@ -1931,6 +1930,10 @@ input[type='range'] {
 .listener-count svg {
   width: 13px;
   height: 13px;
+}
+/* (right before the heart, which has hardly any room of its own) */
+.listener-count + .star {
+  margin-left: 4px;
 }
 .star {
   border: none;

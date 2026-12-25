@@ -18,7 +18,7 @@ const TOKEN = new RegExp(
     String.raw`(?<client>\bclient \d+\b)`,
     String.raw`(?<quote>"[^"\n]{0,300}")`,
     String.raw`(?<freq>\b\d+(?:[.,]\d+)?\s?[kM]Hz\b)`,
-    String.raw`(?<chan>\b(?:[5-9]|1[0-3])[A-F]\b)`,
+    String.raw`(?<chan>\b(?:(?:[5-9]|1[0-3])[A-F]|N(?:1\d|[1-9]))\b)`,
     String.raw`(?<num>[-+−]?\b\d+(?:[.,]\d+)?(?:\s?(?:%|(?:dBFS|dBf|dBm|dB|ms|ppm|kbit/s|kbps|Hz|min|s|h)\b)|\b))`,
     String.raw`(?<bad>\b(?:errors?|failed|fails|refused|lost|banned|kicked|disconnected|interrupted|timeout|timed out|overrun|stalls?|spamming)\b)`,
     String.raw`(?<good>\b(?:connected|synchronised|aligned|restored)\b)`,

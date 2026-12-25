@@ -180,7 +180,7 @@
           "receiver"
         ],
         "summary": "Channels of the band",
-        "description": "Every channel with its frequency (kHz) and where it comes from: `tuner`, `edi`, `eti`, `file` (a source of its own) or `none`. Level: read.",
+        "description": "Every channel with its frequency (kHz) and where it comes from: `tuner`, `edi`, `eti`, `file` (a source of its own) or `none`. N1 to N19, the channels for streams only, are there while a stream is on them, without a frequency. Level: read.",
         "responses": {
           "200": {
             "description": "The channels",
@@ -620,7 +620,7 @@
           "sources"
         ],
         "summary": "Feed a channel from a stream or recording",
-        "description": "`edi+tcp://host:port` (ODR-DabMux EDI), `eti+tcp://host:port` or `file:///path` (an IQ recording of the data folder). Taken at once, kept in the settings; the channel is received from it, also by listeners choosing their own multiplex. Level: admin.",
+        "description": "`edi+tcp://host:port` (ODR-DabMux EDI), `eti+tcp://host:port` or `file:///path` (an IQ recording of the data folder). Taken at once, kept in the settings; the channel is received from it, also by listeners choosing their own multiplex. N1 to N19 take streams only and cover no channel of the band. Level: admin.",
         "parameters": [
           {
             "$ref": "#/components/parameters/Channel"
@@ -672,7 +672,7 @@
           "sources"
         ],
         "summary": "The channel from the tuner again",
-        "description": "Level: admin.",
+        "description": "One of N1 to N19 is gone without its stream. Level: admin.",
         "parameters": [
           {
             "$ref": "#/components/parameters/Channel"
@@ -889,7 +889,8 @@
           },
           "frequency": {
             "type": "integer",
-            "description": "Hz"
+            "nullable": true,
+            "description": "kHz (null on N1 to N19)"
           },
           "input": {
             "type": "string",
@@ -1019,7 +1020,8 @@
           },
           "frequency": {
             "type": "integer",
-            "description": "kHz",
+            "nullable": true,
+            "description": "kHz (null on N1 to N19)",
             "example": 174928
           },
           "source": {
@@ -1261,7 +1263,8 @@
                   ]
                 },
                 "frequency": {
-                  "type": "integer"
+                  "type": "integer",
+                  "nullable": true
                 },
                 "connected": {
                   "type": "boolean"

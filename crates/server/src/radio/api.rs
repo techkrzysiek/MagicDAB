@@ -115,7 +115,9 @@ impl Radio {
             ApiRequest::Status => ok(self.api_status()),
             ApiRequest::Channels => {
                 let mapped = &self.settings.channel_maps;
-                let list: Vec<Value> = magicdab_dab::consts::channels(self.settings.cable_channels)
+                let list: Vec<Value> = self
+                    .settings
+                    .channels()
                     .iter()
                     .map(|(n, f)| {
                         let source = mapped.iter().find(|m| m.channel.eq_ignore_ascii_case(n)).map(|m| source_kind(&m.url));
@@ -126,10 +128,7 @@ impl Radio {
             }
             ApiRequest::Sources => ok(json!(self.settings.channel_maps)),
             ApiRequest::SetSource { channel, url, who } => {
-                let channel = channel.to_uppercase();
-                if channel_frequency(&channel).is_none() {
-                    return error(400, "no such channel");
-                }
+                let Some(channel) = canonical_channel(&channel).map(str::to_string) else { return error(400, "no such channel") };
                 let url = url.trim().to_string();
                 if etiinput::Source::parse(&url).is_none() && !url.starts_with("file:") {
                     return error(400, "the address is no edi+tcp://host:port, eti+tcp://host:port or file:// source");
@@ -137,7 +136,7 @@ impl Radio {
                 let mut maps = self.settings.channel_maps.clone();
                 maps.retain(|m| !m.channel.eq_ignore_ascii_case(&channel));
                 maps.push(config::ChannelMap { channel: channel.clone(), url: url.clone() });
-                maps.sort_by_key(|m| channel_frequency(&m.channel).unwrap_or(0));
+                maps.sort_by_key(|m| channel_order(&m.channel));
                 self.apply_settings(0, &json!({ "channelMaps": maps }));
                 // (refused by the settings: a file that is no recording)
                 match self.settings.channel_maps.iter().find(|m| m.channel == channel) {
@@ -145,7 +144,7 @@ impl Radio {
                         log::info!("API ({who}): channel {channel} from {url}");
                         ok(json!(m))
                     }
-                    _ => error(400, "not taken (a file must be an IQ recording of the data folder)"),
+                    _ => error(400, "not taken (a file must be an IQ recording of the data folder; N1 to N19 are for streams only)"),
                 }
             }
             ApiRequest::RemoveSource { channel, who } => {
@@ -155,7 +154,7 @@ impl Radio {
                 let maps: Vec<config::ChannelMap> =
                     self.settings.channel_maps.iter().filter(|m| !m.channel.eq_ignore_ascii_case(&channel)).cloned().collect();
                 self.apply_settings(0, &json!({ "channelMaps": maps }));
-                log::info!("API ({who}): channel {} from the tuner again", channel.to_uppercase());
+                log::info!("API ({who}): the source of channel {} removed", channel.to_uppercase());
                 ApiReply::Json(204, Value::Null)
             }
             ApiRequest::Ensemble => {
@@ -343,7 +342,7 @@ impl Radio {
                 Some(m) => source_kind(&m.url),
                 None => "tuner",
             });
-            v["frequency"] = json!(self.frequency);
+            v["frequency"] = json!(view::khz(self.frequency));
             v["connected"] = json!(self
                 .eti_input
                 .as_ref()
@@ -464,7 +463,7 @@ impl Radio {
             return error(400, "channel or sid needed");
         }
         if let Some(ch) = channel.as_deref() {
-            if channel_frequency(ch).is_none() {
+            if canonical_channel(ch).is_none() {
                 return error(400, "no such channel");
             }
             if self.fixed_channel.as_deref().is_some_and(|f| !f.eq_ignore_ascii_case(ch)) {
@@ -482,7 +481,7 @@ impl Radio {
             self.idle_since = None;
             log::info!("API ({who}): tunes to {ch}");
             if !self.tune(ch) {
-                return error(409, "cannot tune to this channel (cable channels off, or no receiver)");
+                return error(409, "cannot tune to this channel (cable channels off, no stream on N1 to N19, or no receiver)");
             }
             self.main_service = None;
             for id in self.hub.ids_in(0) {

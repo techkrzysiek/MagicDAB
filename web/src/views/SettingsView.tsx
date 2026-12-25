@@ -14,7 +14,7 @@ import { LocationMap, parseLocation } from '../components/SetupWizard'
 import AccessSettings from './AccessSettings'
 import ApiSettings from './ApiSettings'
 import GpsSettings from './GpsSettings'
-import { dateTime, pageUrl, setUtcTimes, utcTimes } from '../util'
+import { dateTime, isVirtual, pageUrl, setUtcTimes, utcTimes, VIRTUAL_CHANNELS } from '../util'
 
 /** Stable fallback for store selectors (a new [] each time loops with zustand 5). */
 const EMPTY: never[] = []
@@ -37,8 +37,10 @@ const TAB_OF: Record<string, Tab> = {
   tunnel: 'tunnel',
 }
 
-// a stream (host:port) or a recording on the server (file:///path)
-const validMap = (u: string) => /^(edi\+tcp|eti\+tcp|edi|eti|tcp):\/\/[^/]+:\d+\/?$/i.test(u.trim()) || /^file:\/*[^\s/][^\s]*$/i.test(u.trim())
+// a stream (host:port), on a channel of the band also a recording on the server (file:///path)
+type ChannelMap = { channel: string; url: string }
+const validMap = ({ channel, url }: ChannelMap) =>
+  /^(edi\+tcp|eti\+tcp|edi|eti|tcp):\/\/[^/]+:\d+\/?$/i.test(url.trim()) || (!isVirtual(channel) && /^file:\/*[^\s/][^\s]*$/i.test(url.trim()))
 const locText = (l?: { lat: number; lon: number } | null) => (l ? `${l.lat}, ${l.lon}` : '')
 const webAddress = /^https?:\/\/[^\s"'\\<>`]+$/i
 // a picture uploaded to the server (background.rs)
@@ -49,8 +51,8 @@ rule('location', { ok: (v: string) => !v.trim() || !!parseLocation(v), encode: (
 rule('backgroundImage', { ok: (v: string) => !v.trim() || webAddress.test(v.trim()) || uploadedPicture.test(v.trim()), encode: (v: string) => v.trim() })
 rule('sourceUrl', { ok: (v: string) => !v.trim() || webAddress.test(v.trim()), encode: (v: string) => v.trim() })
 rule('channelMaps', {
-  ok: (v: { url: string }[]) => v.every((m) => validMap(m.url)),
-  encode: (v: { channel: string; url: string }[]) => v.map((m) => ({ channel: m.channel, url: m.url.trim() })),
+  ok: (v: ChannelMap[]) => v.every(validMap),
+  encode: (v: ChannelMap[]) => v.map((m) => ({ channel: m.channel, url: m.url.trim() })),
 })
 /** A Discord webhook as the interface has it: a saved one by its place in the server's list (`id`), its address unknown here. */
 type Webhook = { id?: number; url: string; lang: string }
@@ -565,6 +567,9 @@ function Receiver() {
   // (SoapySDR: the antenna inputs of the running receiver, and one chosen before)
   const listedAntennas = d?.kind === 'soapy' ? (d.antennas ?? []) : []
   const antennas: string[] = dev.antenna && !listedAntennas.includes(dev.antenna) ? [...listedAntennas, dev.antenna] : listedAntennas
+  // (the channel kept, also when it is none now: a stream's, and the stream is gone)
+  const lockChannels = channels.map((c) => c.name)
+  if (lockCh && !lockChannels.includes(lockCh)) lockChannels.push(lockCh)
   // the stations of the multiplex received (and the one kept, if not on it)
   // (by the SId as the server writes it: hex, no leading zeros)
   const stations = (ensemble.services ?? []).filter((x) => !x.isData).map((x) => ({ sid: x.sid.toString(16).toUpperCase(), label: x.label }))
@@ -577,9 +582,9 @@ function Receiver() {
         <Row label={t('set_lock_channel')}>
           <select value={lockCh ?? ''} onChange={(e) => setLockCh(e.target.value || null)}>
             <option value="">{t('set_lock_none')}</option>
-            {channels.map((c: any) => (
-              <option key={c.name} value={c.name}>
-                {c.name}
+            {lockChannels.map((c) => (
+              <option key={c} value={c}>
+                {c}
               </option>
             ))}
           </select>
@@ -961,12 +966,14 @@ export function GainBar() {
 function ChannelMaps() {
   const t = useT()
   const s = useStore((st) => st.settings?.settings)
-  const channels = useStore((st) => st.hello?.channels ?? EMPTY)
+  // (the channels for streams first: a stream there covers none of the band)
+  const band = useStore((st) => st.hello?.channels ?? EMPTY)
+  const channels = [...VIRTUAL_CHANNELS, ...band.map((c) => c.name).filter((c) => !isVirtual(c))]
   const state = useStore((st) => st.state)
-  const [maps, setMaps] = useField<{ channel: string; url: string }[]>('channelMaps', s?.channelMaps ?? EMPTY)
+  const [maps, setMaps] = useField<ChannelMap[]>('channelMaps', s?.channelMaps ?? EMPTY)
   const [own, setOwn] = useField('listenerMultiplex', s?.listenerMultiplex ?? true)
   const [limit, setLimit] = useField('listenerMultiplexLimit', s?.listenerMultiplexLimit ?? 4)
-  const edit = (i: number, m: Partial<{ channel: string; url: string }>) => setMaps(maps.map((x, j) => (j === i ? { ...x, ...m } : x)))
+  const edit = (i: number, m: Partial<ChannelMap>) => setMaps(maps.map((x, j) => (j === i ? { ...x, ...m } : x)))
   return (
     <Card title={t('set_card_maps')} note={t('channel_maps_help')}>
       <div className="set-row wide">
@@ -975,12 +982,12 @@ function ChannelMaps() {
             <div key={i} className="map-row">
               <select value={m.channel} onChange={(e) => edit(i, { channel: e.target.value })}>
                 {channels.map((c) => (
-                  <option key={c.name} value={c.name}>
-                    {c.name}
+                  <option key={c} value={c}>
+                    {c}
                   </option>
                 ))}
               </select>
-              <input type="text" className={validMap(m.url) ? '' : 'invalid'} value={m.url} placeholder="edi+tcp://host:13000" onChange={(e) => edit(i, { url: e.target.value })} />
+              <input type="text" className={validMap(m) ? '' : 'invalid'} value={m.url} placeholder="edi+tcp://host:13000" onChange={(e) => edit(i, { url: e.target.value })} />
               <button className="icon-btn" onClick={() => setMaps(maps.filter((_, j) => j !== i))} aria-label={t('remove')} title={t('remove')}>
                 ✕
               </button>
@@ -988,7 +995,7 @@ function ChannelMaps() {
           ))}
           {!maps.length && <div className="hint">{t('set_no_maps')}</div>}
           <div className="set-inline">
-            <button className="btn" onClick={() => setMaps([...maps, { channel: channels.find((c) => !maps.some((m) => m.channel === c.name))?.name ?? '5A', url: '' }])}>
+            <button className="btn" onClick={() => setMaps([...maps, { channel: channels.find((c) => !maps.some((m) => m.channel === c)) ?? '5A', url: '' }])}>
               + {t('add_map')}
             </button>
             {state?.input === 'eti' && (

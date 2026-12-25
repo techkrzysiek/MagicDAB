@@ -19,6 +19,7 @@ use rustfft::num_complex::Complex32;
 use rustfft::FftPlanner;
 use serde::Serialize;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 pub const RATE: usize = 48_000;
@@ -43,11 +44,40 @@ const TRACK_REACH: i64 = 72;
 const TRACK_MIN_CORR: f32 = 0.3;
 const TRACK_CLEAR: f32 = 1.15;
 const TRACK_GUARD: usize = 6;
-/// A tempo search moves the FM tempo only by more than this: smaller
-/// differences are the loop's (it follows up to about 0.2 %, 24 frames a
-/// quarter of a second), and a window across a millisecond dropped by the FM
-/// looks like a tempo 0.1 % off.
+/// While `track` follows the FM, a correlation telling a tempo further off than
+/// this is of the past: smaller differences are the loop's (it follows up to
+/// about 0.2 %, 24 frames a quarter of a second), and a window across a
+/// millisecond dropped by the FM looks like a tempo 0.1 % off.
 const TEMPO_STEP: f64 = 0.002;
+/// FM tempos tried when nothing is clear at the one known: a delay being
+/// changed by playing one of the two slower or faster, a little or at a round
+/// figure ...
+const TEMPOS: [f64; 12] = [0.001, -0.001, 0.002, -0.002, 0.003, -0.003, 0.005, -0.005, 0.01, -0.01, 0.02, -0.02];
+/// ... or at any other: every 0.1 % up to 2 %, this many of them each time (a
+/// match half a step off still tells its tempo).
+const TEMPO_GRID: i64 = 20;
+const TEMPOS_AT_ONCE: usize = 4;
+/// `Snapshot::refine` looks this far (frames) from where the 8 kHz correlation
+/// puts the match, and a match tells another tempo by up to this much ...
+const REFINE_REACH: i64 = 40;
+const TEMPO_TOLD: f64 = 0.0006;
+/// ... standing out this much (blurred at the wrong tempo) ...
+const TOLD_CONFIDENCE: f32 = 1.5;
+/// ... but is one only at its own tempo, within this.
+const TEMPO_MATCH: f64 = 0.000125;
+/// A match this close (of the mid signal, as a whole or its upper band) is
+/// taken at once, a weaker one when this many in a row agree within
+/// `AGREE_S`: electronic music repeats its beats sample for sample, and some
+/// bars off the drums match while the rest does not.
+const SURE_CORR: f32 = 0.6;
+const AGREEING: u32 = 3;
+const AGREE_S: f64 = 0.01;
+/// After a dropout FM is ahead of DAB by as much as before it, give or take
+/// this (DAB comes in bursts): a weak match there is taken at once too.
+const SAME_DELAY_MS: f32 = 200.0;
+/// While `track` follows the FM, another offset has to match better than the
+/// one in force by this much.
+const BETTER_CORR: f32 = 0.1;
 /// No DAB for longer than this is a dropout: what comes after is placed anew.
 const DROPOUT_S: f32 = 0.4;
 /// A stall is a DAB block this much later than the longest recent interval.
@@ -59,6 +89,8 @@ const DEC: usize = 6;
 const DEC_RATE: usize = RATE / DEC;
 /// Correlation window.
 const WINDOW_S: f32 = 4.0;
+/// A match stands out from the next best this much.
+const MIN_CONFIDENCE: f32 = 2.5;
 /// FM may come later than DAB by this much (a delay set on the FM side,
 /// normally FM comes first): DAB then waits for it.
 const BEHIND_S: f32 = 6.0;
@@ -167,6 +199,7 @@ pub struct LinkerStatus {
 }
 
 /// Interleaved stereo frames from a start index.
+#[derive(Clone)]
 struct Frames {
     data: VecDeque<f32>,
     start: i64,
@@ -224,6 +257,7 @@ impl Frames {
 }
 
 /// Mono 8 kHz copy for the correlation.
+#[derive(Clone)]
 struct Decimated {
     data: VecDeque<f32>,
     /// Index of `data[0]` (in decimated samples).
@@ -315,6 +349,15 @@ pub struct Linker {
     tracked: Option<f64>,
     /// Its error (ms), for the debug view.
     track_error_ms: Option<f32>,
+    /// ... and how well the FM matched there (kept when it is lost).
+    track_corr: f32,
+    /// A match not sure by itself: its DAB frame and offset, and how many in a row agree with it.
+    guess: Option<(f64, f64, u32)>,
+    /// Where the search is in the grid of tempos.
+    tempo_at: usize,
+    /// Changes when the frame indices do (audio placed anew): a correlation
+    /// of before is of no use then.
+    epoch: u64,
     /// The DAB indices agree with `offset` (not after a DAB dropout).
     dab_aligned: bool,
     fm_valid: bool,
@@ -389,6 +432,8 @@ struct Corr {
     fresh: bool,
     /// The FM's tempo as the window's halves tell it, when they disagree.
     tempo_hint: Option<f64>,
+    /// One match stands out, found again at 48 kHz.
+    clear: bool,
 }
 
 impl Linker {
@@ -413,6 +458,10 @@ impl Linker {
             full_suspect: None,
             tracked: None,
             track_error_ms: None,
+            track_corr: 0.0,
+            guess: None,
+            tempo_at: 0,
+            epoch: new_epoch(),
             dab_aligned: false,
             fm_valid: false,
             paced_by_fm: false,
@@ -522,6 +571,8 @@ impl Linker {
             return;
         }
         self.fm_valid = valid;
+        self.epoch = new_epoch();
+        self.guess = None;
         if !valid {
             self.fm.reset(0);
             self.fm_dec.reset(0);
@@ -554,6 +605,7 @@ impl Linker {
         self.last_dab = Some(now);
         if !self.started {
             self.started = true;
+            self.epoch = new_epoch();
             self.dab.reset(0);
             self.dab_dec.reset(0);
             self.pos = 0.0;
@@ -563,6 +615,8 @@ impl Linker {
             // after the look-ahead and find the offset again (aligned DAB
             // behind the output is waited for: FM slows down for it)
             let at = (self.pos + self.lookahead()).ceil() as i64;
+            self.epoch = new_epoch();
+            self.guess = None;
             self.dab.reset(at);
             self.dab_dec.reset(at.div_euclid(DEC as i64));
             if self.dab_aligned && self.offset.is_some() {
@@ -650,6 +704,7 @@ impl Linker {
                 return Vec::new();
             }
             self.started = true;
+            self.epoch = new_epoch();
             self.dab.reset(0);
             self.dab_dec.reset(0);
             self.pos = 0.0;
@@ -809,58 +864,59 @@ impl Linker {
         self.pending = 0.0;
     }
 
-    /// Correlate the DAB and FM audio; updates the offset when the result is clear.
+    /// Correlate the DAB and FM audio at once (`snapshot`, `search` and `found` in one).
+    #[cfg(test)]
     pub fn measure(&mut self, now: Instant) -> Option<Measurement> {
+        let found = self.snapshot(now)?.search();
+        self.found(found)
+    }
+
+    /// What the next correlation needs, for a thread of its own: with other
+    /// tempos to try it takes a slow computer a second, and this one hands over
+    /// the DAB audio. None while there is nothing to correlate.
+    pub fn snapshot(&mut self, now: Instant) -> Option<Snapshot> {
         if !self.fm_valid || !self.started {
             return None;
         }
-        // (the correlation runs on the thread that hands over the DAB audio: the
-        // time it takes is no lateness of DAB, else a slow computer took it for a
-        // stall every few seconds, 03.12)
-        let t0 = Instant::now();
-        let m = self.measure_now(now);
-        let spent = t0.elapsed();
-        if let Some(t) = self.last_dab.as_mut() {
-            *t += spent;
+        let held = self.aligned() && self.tracking(self.dab.end() as f64);
+        let mut rates = Vec::new();
+        if !held {
+            // (the FM's own tempo first: a delay change is over)
+            if (self.fm_rate - 1.0).abs() > 1e-6 {
+                rates.push(1.0);
+            }
+            rates.extend(TEMPOS.map(|d| self.fm_rate * (1.0 + d)));
+            let n = 2 * TEMPO_GRID as usize + 1;
+            rates.extend((0..TEMPOS_AT_ONCE).map(|k| 1.0 + ((self.tempo_at + k) % n) as f64 * 0.001 - TEMPO_GRID as f64 * 0.001));
+            self.tempo_at = (self.tempo_at + TEMPOS_AT_ONCE) % n;
+            rates.retain(|r| (r - self.fm_rate).abs() > 1e-6);
         }
-        m
+        Some(Snapshot {
+            epoch: self.epoch,
+            dab: self.dab.clone(),
+            fm: self.fm.clone(),
+            dab_dec: self.dab_dec.clone(),
+            fm_dec: self.fm_dec.clone(),
+            max_delay: self.cfg.max_delay,
+            since_dab: self.last_dab.map_or(0.0, |t| now.duration_since(t).as_secs_f32()),
+            ahead: self.median_ahead().filter(|_| self.offset.is_some()).map(|ms| ms / 1000.0),
+            fm_rate: self.fm_rate,
+            held,
+            rates,
+        })
     }
 
-    fn measure_now(&mut self, now: Instant) -> Option<Measurement> {
-        // Normally FM comes first: the newest DAB is matched (quick after
-        // tuning). An FM that comes later has no match there yet: an older
-        // stretch of DAB is matched when FM was late or nothing matched.
-        let late = self.median_ahead().is_some_and(|a| a < 0.0);
-        let backs = if late { [BEHIND_S, 0.0] } else { [0.0, BEHIND_S] };
-        let mut best: Option<Corr> = None;
-        for b in backs {
-            if let Some(c) = self.correlate_near(now, b, self.fm_rate) {
-                let ok = self.acceptable(&c);
-                if ok || best.as_ref().is_none_or(|x| c.confidence > x.confidence) {
-                    best = Some(c);
-                }
-                if ok {
-                    break;
-                }
-            }
+    /// The result of `Snapshot::search`: updates the offset when it is clear.
+    /// None when nothing was found or the audio was placed anew meanwhile.
+    pub fn found(&mut self, f: Found) -> Option<Measurement> {
+        if f.epoch != self.epoch {
+            return None;
         }
-        // Nothing clear while linked, and no hint from the window's halves
-        // (too far off for them): the FM tempo may have changed a lot (a
-        // delay changed by slowing the FM down): other tempos.
-        if self.offset.is_some() && !best.as_ref().is_some_and(|c| self.acceptable(c)) {
-            let b = backs[0];
-            // (the FM's own tempo first: a delay change is over)
-            let rates = [0.0, 0.005, -0.005, 0.01, -0.01, 0.02, -0.02].map(|d| if d == 0.0 { 1.0 } else { self.fm_rate * (1.0 + d) });
-            for r in rates.into_iter().filter(|r| (r - self.fm_rate).abs() > 1e-6) {
-                if let Some(c) = self.correlate_near(now, b, r) {
-                    if self.acceptable(&c) && best.as_ref().is_none_or(|x| !self.acceptable(x) || c.confidence > x.confidence) {
-                        best = Some(c);
-                    }
-                }
-            }
+        let c = f.corr?;
+        let accepted = c.clear && self.certain(&c);
+        if !c.clear {
+            self.guess = None;
         }
-        let c = best?;
-        let accepted = self.acceptable(&c);
         let polarity = if c.bands.high < 0.0 { -1.0 } else { 1.0 };
         let offset_error_ms = self
             .offset
@@ -892,219 +948,39 @@ impl Linker {
         Some(m)
     }
 
-    /// A correlation at tempo `rate`, or near it: at a tempo that is not the
-    /// FM's the window's halves tell the FM's tempo, tried in up to three steps.
-    fn correlate_near(&self, now: Instant, back: f32, rate: f64) -> Option<Corr> {
-        let mut c = self.correlate(now, back, rate)?;
-        for _ in 0..3 {
-            match c.tempo_hint {
-                Some(r) if !self.acceptable(&c) => c = self.correlate(now, back, r)?,
-                _ => break,
-            }
-        }
-        Some(c)
+    /// A match as close as this FM's are.
+    fn sure(&self, c: &Corr) -> bool {
+        let usual = if self.track_corr > 0.0 { 0.7 * self.track_corr } else { SURE_CORR };
+        c.bands.mid.abs().max(c.bands.high.abs()) >= usual.min(SURE_CORR)
     }
 
-    fn acceptable(&self, c: &Corr) -> bool {
-        c.refined && c.confidence >= 2.5 && c.delay_s >= -BEHIND_S && c.delay_s <= self.cfg.max_delay
-    }
-
-    /// One correlation of DAB from `back` seconds before its newest second
-    /// with the FM around it (FM up to max_delay before and `back` + 1 s
-    /// after), the FM taken at tempo `rate` (resampled to the DAB tempo).
-    fn correlate(&self, now: Instant, back: f32, rate: f64) -> Option<Corr> {
-        let w = (WINDOW_S * DEC_RATE as f32) as i64;
-        let win_end = self.dab_dec.end() - DEC_RATE as i64 - (back * DEC_RATE as f32) as i64;
-        let win_start = win_end - w;
-        let x = self.dab_dec.slice(win_start, win_end)?;
-        let seg_end = self.fm_dec.end();
-        let seg_start = (seg_end - ((self.cfg.max_delay + back + WINDOW_S + 1.5) * DEC_RATE as f32) as i64).max(self.fm_dec.start);
-        let raw = self.fm_dec.slice(seg_start, seg_end)?;
-        // the FM segment at the DAB tempo: sample k is FM at seg_start + k * rate
-        let y: Vec<f32> = if (rate - 1.0).abs() < 1e-6 {
-            raw
-        } else {
-            let len = ((raw.len() - 1) as f64 / rate) as usize;
-            (0..len)
-                .map(|k| {
-                    let p = k as f64 * rate;
-                    let i = p as usize;
-                    let t = (p - i as f64) as f32;
-                    raw[i] * (1.0 - t) + raw[(i + 1).min(raw.len() - 1)] * t
-                })
-                .collect()
-        };
-        if y.len() < x.len() + DEC_RATE / 2 {
-            return None;
-        }
-        if energy(&x) < 1e-6 || energy(&y) < 1e-6 {
-            return None;
-        }
-        // the window's halves each against the FM: together the window's
-        // correlation, and both must peak at the same lag (at a tempo that is
-        // not the FM's they part, the lag moving across the window)
-        let h = x.len() / 2;
-        let rs = gcc_phat(&[&x[..h], &x[h..]], &y);
-        let r: Vec<f32> = (0..=y.len() - x.len()).map(|k| 0.5 * (rs[0][k] + rs[1][k + h])).collect();
-        // an inverted FM gives a negative peak
-        let (best, peak) = r.iter().map(|v| v.abs()).enumerate().fold((0, f32::MIN), |a, (i, v)| if v > a.1 { (i, v) } else { a });
-        let guard = DEC_RATE / 100;
-        let second = r.iter().enumerate().filter(|(i, _)| i.abs_diff(best) > guard).map(|(_, v)| v.abs()).fold(f32::MIN, f32::max);
-        let confidence = if second > 0.0 { peak / second } else { 0.0 };
-        // each half's peak near the window's (up to 100 ms away) and how clear it is
-        let half = |k: usize, shift: usize| -> (i64, f32) {
-            let rk = &rs[k];
-            let (lo, hi) = ((best + shift).saturating_sub(DEC_RATE / 10), (best + shift + DEC_RATE / 10).min(rk.len() - 1));
-            let p = (lo..=hi).max_by(|&a, &b| rk[a].abs().total_cmp(&rk[b].abs())).unwrap_or(best + shift);
-            let second = rk.iter().enumerate().filter(|(i, _)| i.abs_diff(p) > guard).map(|(_, v)| v.abs()).fold(f32::MIN, f32::max);
-            (p as i64 - shift as i64, if second > 0.0 { rk[p].abs() / second } else { 0.0 })
-        };
-        let ((b1, c1), (b2, c2)) = (half(0, 0), half(1, h));
-        // (real audio puts the halves' peaks a few samples apart: 8 samples
-        // in 2 s are 0.05 %; finer the refinement below decides)
-        let halves_agree = (b1 - best as i64).abs() <= 8 && (b2 - best as i64).abs() <= 8;
-        // halves apart, each clear: the lag moves with the FM's tempo
-        let tempo_hint = (!halves_agree && (b2 - b1).abs() > 8 && c1 >= 1.5 && c2 >= 1.5)
-            .then(|| rate * (1.0 + (b2 - b1) as f64 / h as f64))
-            .filter(|r| (0.97..=1.03).contains(r));
-        // offset at the DAB window start, at 48 kHz
-        let i0 = (win_start * DEC as i64) as f64;
-        let o0 = (seg_start as f64 + best as f64 * rate - win_start as f64) * DEC as f64;
-        // refined at 48 kHz at a quarter and at three quarters of the window:
-        // both must find their peak and agree with the tempo (at a tempo that
-        // is not the FM's the coarse peak is smeared and both are off)
-        let q = (w * DEC as i64) as f64 / 4.0;
-        let at = |k: f64| self.refine(i0 + k * q, o0 + (rate - 1.0) * k * q);
-        let pair = match (halves_agree, at(1.0), at(3.0)) {
-            // (clock drift of 100 ppm moves the offset by 10 frames in 2 s)
-            (true, Some(a), Some(b)) if ((b.0 - a.0) - (rate - 1.0) * 2.0 * q).abs() <= 12.0 => Some((a, b)),
-            _ => None,
-        };
-        let refined = pair.is_some();
-        // the FM's tempo between both points, and the offset at the newest
-        // DAB that the FM has too (the window's is seconds old: a tempo a
-        // little off would put it off by as many frames)
-        let local_rate = pair.map_or(rate, |(a, b)| 1.0 + (b.1 - a.1) / (2.0 * q));
-        let (i, o, bands, fresh) = match pair {
-            Some((a, b)) => {
-                let (ic, oc) = (i0 + 2.0 * q, (a.0 + b.0) / 2.0);
-                let half = (RATE / 8) as f64;
-                let newest = (self.dab.end() as f64 - RATE as f64 / 10.0).min(self.fm.end() as f64 - oc - 16.0) - half;
-                let avg = |f: fn(&Bands) -> f32| (f(&a.2) + f(&b.2)) / 2.0;
-                let mid = avg(|b| b.mid);
-                // (the newest found as clearly as the window's points: else the
-                // best within 12 frames of where the window says it is may be
-                // none, the FM having stepped since)
-                let n = (newest > ic)
-                    .then(|| self.refine(newest, oc + (local_rate - 1.0) * (newest - ic)))
-                    .flatten()
-                    .filter(|n| n.2.mid.abs() >= 0.5 * mid.abs());
-                let (i, o) = n.as_ref().map_or((ic, oc), |n| (newest.round(), n.1));
-                (i, o, Bands { mid, high: avg(|b| b.high), low: avg(|b| b.low), side: avg(|b| b.side) }, n.is_some() && back == 0.0)
+    /// Whether a clear match may be used: a close one or one like the last ones
+    /// at once, another one once it is seen a few times in a row. While `track`
+    /// follows the FM, its window (seconds old) tells no other tempo.
+    fn certain(&mut self, c: &Corr) -> bool {
+        let far = |o: f64, at: f64, rate: f64| (c.o - o - (rate - 1.0) * (c.i - at)).abs() > AGREE_S * RATE as f64;
+        if let Some(cur) = self.offset.filter(|_| self.dab_aligned) {
+            let held = self.tracking(self.dab.end() as f64);
+            if held && (c.local_rate - self.fm_rate).abs() > TEMPO_STEP {
+                return false;
             }
-            None => (
-                i0 + 2.0 * q,
-                o0 + (rate - 1.0) * 2.0 * q,
-                Bands { mid: r[best].signum(), high: r[best].signum(), ..Default::default() },
-                false,
-            ),
-        };
-        // levels of the matched windows
-        let off = best as i64 + seg_start - win_start;
-        let fm_match = self.fm_dec.slice(win_start + off, win_end + off);
-        let gain_db = fm_match.map(|f| 10.0 * (energy(&x) / energy(&f).max(1e-12)).log10()).unwrap_or(0.0);
-        let o_end = o + (rate - 1.0) * (self.dab.end() as f64 - i);
-        let delay_s = ((self.fm.end() as f64 - (self.dab.end() as f64 + o_end)) / RATE as f64) as f32
-            + self.last_dab.map_or(0.0, |t| now.duration_since(t).as_secs_f32());
-        let lo = best.saturating_sub(200);
-        let curve: Vec<f32> = r[lo..(best + 200).min(r.len())].to_vec();
-        let stride = (r.len() / 300).max(1);
-        let sign = r[best].signum();
-        let overview: Vec<f32> = r.chunks(stride).map(|c| c.iter().map(|v| v * sign).fold(f32::MIN, f32::max) * sign).collect();
-        Some(Corr { i, o, rate, local_rate, confidence, bands, gain_db, delay_s, curve, overview, refined, fresh, tempo_hint })
-    }
-
-    /// The offset at 48 kHz within 12 frames of `guess`, on a quarter second
-    /// of DAB around frame `at`: in frames and between frames (for the tempo),
-    /// with the correlation there in bands; none when the best is at the edge
-    /// (the guess was off).
-    fn refine(&self, at: f64, guess: f64) -> Option<(f64, f64, Bands)> {
-        let n = (RATE / 4) as i64;
-        let start = at.round() as i64 - n / 2;
-        let end = start + n;
-        let guess = guess.round() as i64;
-        // the lag from the mid signal's first difference: sharp, and not
-        // dominated by the bass (which an FM processor may have turned)
-        let mid = |f: &Frames, i: i64| Some(f.get(i).map(|(l, r)| l + r)? - f.get(i - 1).map(|(l, r)| l + r)?);
-        let coef = |x: &dyn Fn(&Frames, i64) -> Option<f32>, o: i64| -> Option<f32> {
-            let (mut acc, mut e1, mut e2) = (0f64, 0f64, 0f64);
-            for i in start..end {
-                let a = x(&self.dab, i)? as f64;
-                let b = x(&self.fm, i + o)? as f64;
-                acc += a * b;
-                e1 += a * a;
-                e2 += b * b;
+            if !far(self.offset_at(cur + self.slew + self.pending, c.i), c.i, 1.0) {
+                self.guess = None;
+                // (a weak one at another tempo: the window may hold a change of it)
+                return (c.rate - self.fm_rate).abs() <= 1e-7 || self.sure(c);
             }
-            Some((acc / (e1 * e2).max(1e-12).sqrt()) as f32)
-        };
-        const R: usize = 12;
-        let mut c = [0f32; 2 * R + 1];
-        for (k, v) in c.iter_mut().enumerate() {
-            *v = coef(&mid, guess + k as i64 - R as i64)?;
-        }
-        let k = (0..c.len()).max_by(|&a, &b| c[a].abs().total_cmp(&c[b].abs()))?;
-        if k == 0 || k == 2 * R {
-            return None;
-        }
-        let o = guess + k as i64 - R as i64;
-        let sign = c[k].signum();
-        let (a, b, d) = (c[k - 1] * sign, c[k] * sign, c[k + 1] * sign);
-        let curve = a - 2.0 * b + d;
-        let frac = if curve < 0.0 { (0.5 * (a - d) / curve).clamp(-0.5, 0.5) as f64 } else { 0.0 };
-        Some((o as f64, o as f64 + frac, self.bands(start, end, o)?))
-    }
-
-    /// Signed correlation coefficients of DAB frames `[start, end)` and the FM
-    /// frames `o` later: of the mid signal (L+R) as a whole, above about
-    /// 1 kHz and below 250 Hz, and of the side signal (L-R) above 1 kHz. The
-    /// polarity is told by the upper band: an FM processor's phase rotator
-    /// turns the bass by up to 180°, which as a whole looks inverted.
-    fn bands(&self, start: i64, end: i64, o: i64) -> Option<Bands> {
-        let (mut dm, mut fm, mut ds, mut fs) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for i in start..end {
-            let (d, f) = (self.dab.get(i)?, self.fm.get(i + o)?);
-            dm.push(d.0 + d.1);
-            fm.push(f.0 + f.1);
-            ds.push(d.0 - d.1);
-            fs.push(f.0 - f.1);
-        }
-        let coef = |a: &[f32], b: &[f32]| {
-            let (mut acc, mut e1, mut e2) = (0f64, 0f64, 0f64);
-            for (&x, &y) in a.iter().zip(b) {
-                acc += x as f64 * y as f64;
-                e1 += x as f64 * x as f64;
-                e2 += y as f64 * y as f64;
+            if held && c.bands.high.abs() < self.track_corr + BETTER_CORR {
+                return false;
             }
-            (acc / (e1 * e2).max(1e-12).sqrt()) as f32
-        };
-        // first difference: +6 dB an octave, the band around 1 to 10 kHz counts
-        let high = |x: &[f32]| x.windows(2).map(|w| w[1] - w[0]).collect::<Vec<f32>>();
-        let low = |x: &[f32]| {
-            let a = 1.0 - (-2.0 * std::f32::consts::PI * 250.0 / RATE as f32).exp();
-            let mut s = 0.0;
-            x.iter()
-                .map(|v| {
-                    s += a * (v - s);
-                    s
-                })
-                .collect::<Vec<f32>>()
-        };
-        Some(Bands {
-            mid: coef(&dm, &fm),
-            high: coef(&high(&dm), &high(&fm)),
-            low: coef(&low(&dm), &low(&fm)),
-            side: coef(&high(&ds), &high(&fs)),
-        })
+        }
+        let as_before = !self.aligned() && self.median_ahead().is_some_and(|m| (c.delay_s * 1000.0 - m).abs() < SAME_DELAY_MS);
+        if as_before || self.sure(c) {
+            self.guess = None;
+            return true;
+        }
+        let n = self.guess.filter(|&(i, o, _)| !far(o, i, c.local_rate)).map_or(1, |g| g.2 + 1);
+        self.guess = (n < AGREEING).then_some((c.i, c.o, n));
+        n >= AGREEING
     }
 
     /// The polarity of the FM audio (its mid signal above about 1 kHz)
@@ -1179,7 +1055,7 @@ impl Linker {
         }
         // (made at another tempo: a tempo search, or the window's halves apart)
         let searched = (c.rate - self.fm_rate).abs() > 1e-7;
-        if searched && (c.local_rate - self.fm_rate).abs() > TEMPO_STEP {
+        if searched && !(self.aligned() && self.tracking(self.dab.end() as f64)) {
             // a tempo search found the FM's tempo
             self.fm_rate = c.local_rate.clamp(0.97, 1.03);
             if (c.rate - 1.0).abs() > 1e-4 || (self.fm_rate - 1.0).abs() > 1e-4 {
@@ -1198,6 +1074,7 @@ impl Linker {
                 // DAB placed anew after a dropout: shift it onto the FM timeline
                 // (FM may be heard, it stays continuous)
                 let d = (c.o - self.offset_at(cur, c.i)).round() as i64;
+                self.epoch = new_epoch();
                 self.dab.start += d;
                 self.dab_dec.start += (d as f64 / DEC as f64).round() as i64;
                 // the look-ahead in force moves with it: as many frames are owed
@@ -1264,8 +1141,8 @@ impl Linker {
         let cur = self.offset?;
         let half = (RATE / 8) as f64;
         let pred_now = self.offset_at(cur + self.slew + self.pending, self.dab.end() as f64);
-        let at =
-            ((self.dab.end() as f64 - RATE as f64 / 10.0).min(self.fm.end() as f64 - pred_now - TRACK_REACH as f64 - 16.0) - half).floor();
+        let room = TRACK_REACH as f64 + 16.0 + half * (self.fm_rate - 1.0).abs();
+        let at = ((self.dab.end() as f64 - RATE as f64 / 10.0).min(self.fm.end() as f64 - pred_now - room) - half).floor();
         // (new DAB since the last one)
         if self.tracked.is_some_and(|t| at - t < RATE as f64 / 8.0) {
             return None;
@@ -1277,6 +1154,7 @@ impl Linker {
         }
         let e = o - pred;
         self.tracked = Some(at);
+        self.track_corr = coef.abs();
         let w = ((coef.abs() as f64 - 0.2) / 0.4).clamp(0.25, 1.0);
         self.take(e, w, at);
         let ms = (e * 1000.0 / RATE as f64) as f32;
@@ -1288,47 +1166,14 @@ impl Linker {
     /// second of DAB around frame `at`, and the correlation there (of the mid
     /// signal's first difference, as `refine`); none at the edge or without the audio.
     fn fine_lag(&self, at: f64, guess: f64, reach: i64) -> Option<(f64, f32)> {
-        let n = (RATE / 4) as i64;
-        let start = at.round() as i64 - n / 2;
-        let guess = guess.round() as i64;
-        let diff = |f: &Frames, from: i64, len: i64| -> Option<Vec<f64>> {
-            let mut prev = f.get(from - 1).map(|(l, r)| (l + r) as f64)?;
-            (from..from + len)
-                .map(|i| {
-                    let v = f.get(i).map(|(l, r)| (l + r) as f64)?;
-                    let d = v - prev;
-                    prev = v;
-                    Some(d)
-                })
-                .collect()
-        };
-        let x = diff(&self.dab, start, n)?;
-        let y = diff(&self.fm, start + guess - reach, n + 2 * reach)?;
-        let n = n as usize;
-        let ex: f64 = x.iter().map(|v| v * v).sum();
-        let mut ey: f64 = y[..n].iter().map(|v| v * v).sum();
-        let mut c = Vec::with_capacity(2 * reach as usize + 1);
-        for k in 0..=2 * reach as usize {
-            if k > 0 {
-                ey += y[k + n - 1] * y[k + n - 1] - y[k - 1] * y[k - 1];
-            }
-            let acc: f64 = x.iter().zip(&y[k..k + n]).map(|(a, b)| a * b).sum();
-            c.push((acc / (ex * ey).max(1e-12).sqrt()) as f32);
-        }
-        let k = (0..c.len()).max_by(|&a, &b| c[a].abs().total_cmp(&c[b].abs()))?;
-        if k == 0 || k == c.len() - 1 {
-            return None;
-        }
+        let c = lags(&self.dab, &self.fm, at, guess, reach, self.fm_rate)?;
+        let (k, frac) = peak(&c)?;
         // a peak standing out: music repeating within the reach gives several alike
         let second = c.iter().enumerate().filter(|(j, _)| j.abs_diff(k) > TRACK_GUARD).map(|(_, v)| v.abs()).fold(0f32, f32::max);
         if c[k].abs() < TRACK_CLEAR * second {
             return None;
         }
-        let sign = c[k].signum();
-        let (a, b, d) = (c[k - 1] * sign, c[k] * sign, c[k + 1] * sign);
-        let curve = a - 2.0 * b + d;
-        let frac = if curve < 0.0 { (0.5 * (a - d) / curve).clamp(-0.5, 0.5) as f64 } else { 0.0 };
-        Some(((guess - reach + k as i64) as f64 + frac, c[k]))
+        Some(((guess.round() as i64 - reach + k as i64) as f64 + frac, c[k]))
     }
 
     /// A measured error `e` (frames, within 10 ms) of the offset in force at
@@ -1395,6 +1240,330 @@ impl Linker {
             ab_fm: self.ab && self.ab_fm,
         }
     }
+}
+
+/// The audio at one moment and what is known of it: all a correlation needs.
+pub struct Snapshot {
+    epoch: u64,
+    dab: Frames,
+    fm: Frames,
+    dab_dec: Decimated,
+    fm_dec: Decimated,
+    max_delay: f32,
+    /// Since the last DAB block (s).
+    since_dab: f32,
+    /// How far FM was ahead of DAB so far (s).
+    ahead: Option<f32>,
+    fm_rate: f64,
+    /// `Linker::track` follows the FM: the correlation only has to confirm it.
+    held: bool,
+    /// Other FM tempos to try when nothing is clear.
+    rates: Vec<f64>,
+}
+
+/// What a snapshot's correlation gave, for `Linker::found`.
+pub struct Found {
+    epoch: u64,
+    corr: Option<Corr>,
+}
+
+fn new_epoch() -> u64 {
+    static EPOCH: AtomicU64 = AtomicU64::new(0);
+    EPOCH.fetch_add(1, Ordering::Relaxed)
+}
+
+impl Snapshot {
+    pub fn search(&self) -> Found {
+        // Normally FM comes first: the newest DAB is matched (quick after
+        // tuning). An FM that comes later has no match there yet: an older
+        // stretch of DAB is matched when FM was late or nothing matched.
+        let backs = if self.ahead.is_some_and(|a| a < 0.0) { [BEHIND_S, 0.0] } else { [0.0, BEHIND_S] };
+        // (the offset known, the FM may only have changed its tempo: a delay
+        // being changed by slowing it down; the older stretch would still
+        // match at the old one, so it comes last)
+        let mut tries = vec![(backs[0], self.fm_rate)];
+        if !self.held {
+            let tempos = self.rates.iter().map(|&r| (backs[0], r));
+            let older = (backs[1], self.fm_rate);
+            if self.ahead.is_some() {
+                tries.extend(tempos.chain([older]));
+            } else {
+                tries.extend([older].into_iter().chain(tempos));
+            }
+        }
+        let mut best: Option<Corr> = None;
+        for (back, rate) in tries {
+            if let Some(c) = self.correlate_near(back, rate) {
+                if c.clear {
+                    best = Some(c);
+                    break;
+                }
+                if best.as_ref().is_none_or(|x| c.confidence > x.confidence) {
+                    best = Some(c);
+                }
+            }
+        }
+        Found { epoch: self.epoch, corr: best }
+    }
+
+    /// A correlation at tempo `rate`, or near it: at a tempo that is not the
+    /// FM's the window's halves tell the FM's tempo, tried in up to three steps,
+    /// and a match is made once more at the tempo it tells itself (some
+    /// hundredths of a percent off, it is blurred at 48 kHz).
+    fn correlate_near(&self, back: f32, rate: f64) -> Option<Corr> {
+        let mut c = self.correlate(back, rate)?;
+        for _ in 0..3 {
+            match c.tempo_hint {
+                Some(r) if !self.clear(&c) => c = self.correlate(back, r)?,
+                _ => break,
+            }
+        }
+        c.clear = self.clear(&c);
+        let off = (c.local_rate - c.rate).abs();
+        if c.refined && c.confidence >= TOLD_CONFIDENCE && off > 2e-5 && (!c.clear || (c.rate - self.fm_rate).abs() > 1e-6) {
+            if let Some(d) = self.correlate(back, c.local_rate).filter(|d| self.clear(d)) {
+                c = Corr { clear: true, ..d };
+            }
+        }
+        Some(c)
+    }
+
+    fn clear(&self, c: &Corr) -> bool {
+        c.refined
+            && (c.local_rate - c.rate).abs() <= TEMPO_MATCH
+            && c.confidence >= MIN_CONFIDENCE
+            && (-BEHIND_S..=self.max_delay).contains(&c.delay_s)
+    }
+
+    /// One correlation of DAB from `back` seconds before its newest second
+    /// with the FM around it (FM up to max_delay before and `back` + 1 s
+    /// after), the FM taken at tempo `rate` (resampled to the DAB tempo).
+    fn correlate(&self, back: f32, rate: f64) -> Option<Corr> {
+        let w = (WINDOW_S * DEC_RATE as f32) as i64;
+        // (an FM known to be well ahead has the newest DAB too)
+        let margin = if self.ahead.is_some_and(|a| a > 1.5) { 0.1 } else { 1.0 };
+        let win_end = self.dab_dec.end() - ((margin + back) * DEC_RATE as f32) as i64;
+        let win_start = win_end - w;
+        let x = self.dab_dec.slice(win_start, win_end)?;
+        let seg_end = self.fm_dec.end();
+        let seg_start = (seg_end - ((self.max_delay + back + WINDOW_S + 1.5) * DEC_RATE as f32) as i64).max(self.fm_dec.start);
+        let raw = self.fm_dec.slice(seg_start, seg_end)?;
+        // the FM segment at the DAB tempo: sample k is FM at seg_start + k * rate
+        let y: Vec<f32> = if (rate - 1.0).abs() < 1e-6 {
+            raw
+        } else {
+            let len = ((raw.len() - 1) as f64 / rate) as usize;
+            (0..len)
+                .map(|k| {
+                    let p = k as f64 * rate;
+                    let i = p as usize;
+                    let t = (p - i as f64) as f32;
+                    raw[i] * (1.0 - t) + raw[(i + 1).min(raw.len() - 1)] * t
+                })
+                .collect()
+        };
+        if y.len() < x.len() + DEC_RATE / 2 {
+            return None;
+        }
+        if energy(&x) < 1e-6 || energy(&y) < 1e-6 {
+            return None;
+        }
+        // the window's halves each against the FM: together the window's
+        // correlation, and both must peak at the same lag (at a tempo that is
+        // not the FM's they part, the lag moving across the window)
+        let h = x.len() / 2;
+        let rs = gcc_phat(&[&x[..h], &x[h..]], &y);
+        let r: Vec<f32> = (0..=y.len() - x.len()).map(|k| 0.5 * (rs[0][k] + rs[1][k + h])).collect();
+        // an inverted FM gives a negative peak
+        let (best, peak) = r.iter().map(|v| v.abs()).enumerate().fold((0, f32::MIN), |a, (i, v)| if v > a.1 { (i, v) } else { a });
+        let guard = DEC_RATE / 100;
+        let second = r.iter().enumerate().filter(|(i, _)| i.abs_diff(best) > guard).map(|(_, v)| v.abs()).fold(f32::MIN, f32::max);
+        let confidence = if second > 0.0 { peak / second } else { 0.0 };
+        // each half's peak near the window's (up to 100 ms away) and how clear it is
+        let half = |k: usize, shift: usize| -> (i64, f32) {
+            let rk = &rs[k];
+            let (lo, hi) = ((best + shift).saturating_sub(DEC_RATE / 10), (best + shift + DEC_RATE / 10).min(rk.len() - 1));
+            let p = (lo..=hi).max_by(|&a, &b| rk[a].abs().total_cmp(&rk[b].abs())).unwrap_or(best + shift);
+            let second = rk.iter().enumerate().filter(|(i, _)| i.abs_diff(p) > guard).map(|(_, v)| v.abs()).fold(f32::MIN, f32::max);
+            (p as i64 - shift as i64, if second > 0.0 { rk[p].abs() / second } else { 0.0 })
+        };
+        let ((b1, c1), (b2, c2)) = (half(0, 0), half(1, h));
+        // (real audio puts the halves' peaks a few samples apart: 8 samples
+        // in 2 s are 0.05 %; finer the refinement below decides)
+        let halves_agree = (b1 - best as i64).abs() <= 8 && (b2 - best as i64).abs() <= 8;
+        // halves apart, each clear: the lag moves with the FM's tempo
+        let tempo_hint = (!halves_agree && (b2 - b1).abs() > 8 && c1 >= 1.5 && c2 >= 1.5)
+            .then(|| rate * (1.0 + (b2 - b1) as f64 / h as f64))
+            .filter(|r| (0.97..=1.03).contains(r));
+        // offset at the DAB window start, at 48 kHz
+        let i0 = (win_start * DEC as i64) as f64;
+        let o0 = (seg_start as f64 + best as f64 * rate - win_start as f64) * DEC as f64;
+        // refined at 48 kHz at a quarter and at three quarters of the window:
+        // both must find their peak and agree with the tempo (at a tempo that
+        // is not the FM's the coarse peak is smeared and both are off)
+        let q = (w * DEC as i64) as f64 / 4.0;
+        let at = |k: f64| self.refine(i0 + k * q, o0 + (rate - 1.0) * k * q, rate);
+        let pair = match (halves_agree, at(1.0), at(3.0)) {
+            // (clock drift of 100 ppm moves the offset by 10 frames in 2 s)
+            (true, Some(a), Some(b)) if ((b.0 - a.0) - (rate - 1.0) * 2.0 * q).abs() <= TEMPO_TOLD * 2.0 * q => Some((a, b)),
+            _ => None,
+        };
+        let refined = pair.is_some();
+        // the FM's tempo between both points, and the offset at the newest
+        // DAB that the FM has too (the window's is seconds old: a tempo a
+        // little off would put it off by as many frames)
+        let local_rate = pair.map_or(rate, |(a, b)| 1.0 + (b.1 - a.1) / (2.0 * q));
+        let (i, o, bands, fresh) = match pair {
+            Some((a, b)) => {
+                let (ic, oc) = (i0 + 2.0 * q, (a.0 + b.0) / 2.0);
+                let half = (RATE / 8) as f64;
+                let room = REFINE_REACH as f64 + 4.0 + half * (local_rate - 1.0).abs();
+                let newest = (self.dab.end() as f64 - RATE as f64 / 10.0).min(self.fm.end() as f64 - oc - room) - half;
+                let avg = |f: fn(&Bands) -> f32| (f(&a.2) + f(&b.2)) / 2.0;
+                let mid = avg(|b| b.mid);
+                // (the newest found as clearly as the window's points: else the
+                // best within 12 frames of where the window says it is may be
+                // none, the FM having stepped since)
+                let n = (newest > ic)
+                    .then(|| self.refine(newest, oc + (local_rate - 1.0) * (newest - ic), local_rate))
+                    .flatten()
+                    .filter(|n| n.2.mid.abs() >= 0.5 * mid.abs());
+                let (i, o) = n.as_ref().map_or((ic, oc), |n| (newest.round(), n.1));
+                (i, o, Bands { mid, high: avg(|b| b.high), low: avg(|b| b.low), side: avg(|b| b.side) }, n.is_some() && back == 0.0)
+            }
+            None => (
+                i0 + 2.0 * q,
+                o0 + (rate - 1.0) * 2.0 * q,
+                Bands { mid: r[best].signum(), high: r[best].signum(), ..Default::default() },
+                false,
+            ),
+        };
+        // levels of the matched windows
+        let off = best as i64 + seg_start - win_start;
+        let fm_match = self.fm_dec.slice(win_start + off, win_end + off);
+        let gain_db = fm_match.map(|f| 10.0 * (energy(&x) / energy(&f).max(1e-12)).log10()).unwrap_or(0.0);
+        let o_end = o + (rate - 1.0) * (self.dab.end() as f64 - i);
+        let delay_s = ((self.fm.end() as f64 - (self.dab.end() as f64 + o_end)) / RATE as f64) as f32 + self.since_dab;
+        let lo = best.saturating_sub(200);
+        let curve: Vec<f32> = r[lo..(best + 200).min(r.len())].to_vec();
+        let stride = (r.len() / 300).max(1);
+        let sign = r[best].signum();
+        let overview: Vec<f32> = r.chunks(stride).map(|c| c.iter().map(|v| v * sign).fold(f32::MIN, f32::max) * sign).collect();
+        Some(Corr {
+            i,
+            o,
+            rate,
+            local_rate,
+            confidence,
+            bands,
+            gain_db,
+            delay_s,
+            curve,
+            overview,
+            refined,
+            fresh,
+            tempo_hint,
+            clear: false,
+        })
+    }
+
+    /// The offset at 48 kHz within `REFINE_REACH` frames of `guess`, around DAB
+    /// frame `at` (see `lags`): in frames and between frames (for the tempo),
+    /// with the correlation there in bands; none when the best is at the edge
+    /// (the guess was off).
+    fn refine(&self, at: f64, guess: f64, rate: f64) -> Option<(f64, f64, Bands)> {
+        let c = lags(&self.dab, &self.fm, at, guess, REFINE_REACH, rate)?;
+        let (k, frac) = peak(&c)?;
+        let o = guess.round() as i64 - REFINE_REACH + k as i64;
+        Some((o as f64, o as f64 + frac, self.bands(at, o, rate)?))
+    }
+
+    /// Signed correlation coefficients of the DAB around frame `at` and the FM `o`
+    /// frames later (at tempo `rate`), as in `lags`: of the mid signal (L+R) as a whole, above about
+    /// 1 kHz and below 250 Hz, and of the side signal (L-R) above 1 kHz. The
+    /// polarity is told by the upper band: an FM processor's phase rotator
+    /// turns the bass by up to 180°, which as a whole looks inverted.
+    fn bands(&self, at: f64, o: i64, rate: f64) -> Option<Bands> {
+        let (mut dm, mut fm, mut ds, mut fs) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for k in -LAG_FRAMES / 2..LAG_FRAMES / 2 {
+            let i = at.round() as i64 + k;
+            let (d, f) = (self.dab.get(i)?, self.fm.get(i + o + (k as f64 * (rate - 1.0)).round() as i64)?);
+            dm.push(d.0 + d.1);
+            fm.push(f.0 + f.1);
+            ds.push(d.0 - d.1);
+            fs.push(f.0 - f.1);
+        }
+        let coef = |a: &[f32], b: &[f32]| {
+            let (mut acc, mut e1, mut e2) = (0f64, 0f64, 0f64);
+            for (&x, &y) in a.iter().zip(b) {
+                acc += x as f64 * y as f64;
+                e1 += x as f64 * x as f64;
+                e2 += y as f64 * y as f64;
+            }
+            (acc / (e1 * e2).max(1e-12).sqrt()) as f32
+        };
+        // first difference: +6 dB an octave, the band around 1 to 10 kHz counts
+        let high = |x: &[f32]| x.windows(2).map(|w| w[1] - w[0]).collect::<Vec<f32>>();
+        let low = |x: &[f32]| {
+            let a = 1.0 - (-2.0 * std::f32::consts::PI * 250.0 / RATE as f32).exp();
+            let mut s = 0.0;
+            x.iter()
+                .map(|v| {
+                    s += a * (v - s);
+                    s
+                })
+                .collect::<Vec<f32>>()
+        };
+        Some(Bands {
+            mid: coef(&dm, &fm),
+            high: coef(&high(&dm), &high(&fm)),
+            low: coef(&low(&dm), &low(&fm)),
+            side: coef(&high(&ds), &high(&fs)),
+        })
+    }
+}
+
+/// Frames of DAB compared at 48 kHz: a quarter of a second.
+const LAG_FRAMES: i64 = (RATE / 4) as i64;
+
+/// The correlation of a quarter second of DAB around frame `at` with the FM at
+/// the offsets from `reach` frames before `guess` to as many after it: of the
+/// mid signal's first difference (sharp, and not dominated by the bass, which
+/// an FM processor may have turned). The FM runs at tempo `rate`: at 0.5 % its
+/// lag moves by a millisecond across that quarter second.
+fn lags(dab: &Frames, fm: &Frames, at: f64, guess: f64, reach: i64, rate: f64) -> Option<Vec<f32>> {
+    let mid = |f: &Frames, i: i64| f.get(i).map(|(l, r)| (l + r) as f64);
+    let diff = |f: &Frames, i: i64| Some(mid(f, i)? - mid(f, i - 1)?);
+    let (half, at, guess) = (LAG_FRAMES / 2, at.round() as i64, guess.round() as i64);
+    let x: Vec<f64> = (-half..half).map(|k| diff(dab, at + k)).collect::<Option<_>>()?;
+    let y: Vec<f64> = (-half - reach..half + reach)
+        .map(|k| diff(fm, at + guess + k + (k as f64 * (rate - 1.0)).round() as i64))
+        .collect::<Option<_>>()?;
+    let n = x.len();
+    let ex: f64 = x.iter().map(|v| v * v).sum();
+    let mut ey: f64 = y[..n].iter().map(|v| v * v).sum();
+    let mut c = Vec::with_capacity(2 * reach as usize + 1);
+    for k in 0..=2 * reach as usize {
+        if k > 0 {
+            ey += y[k + n - 1] * y[k + n - 1] - y[k - 1] * y[k - 1];
+        }
+        let acc: f64 = x.iter().zip(&y[k..k + n]).map(|(a, b)| a * b).sum();
+        c.push((acc / (ex * ey).max(1e-12).sqrt()) as f32);
+    }
+    Some(c)
+}
+
+/// The largest correlation of `lags` (of either sign): its place, and how far
+/// from it the peak lies between the frames; none at the edge.
+fn peak(c: &[f32]) -> Option<(usize, f64)> {
+    let k = (0..c.len()).max_by(|&a, &b| c[a].abs().total_cmp(&c[b].abs()))?;
+    if k == 0 || k == c.len() - 1 {
+        return None;
+    }
+    let sign = c[k].signum();
+    let (a, b, d) = (c[k - 1] * sign, c[k] * sign, c[k + 1] * sign);
+    let curve = a - 2.0 * b + d;
+    Some((k, if curve < 0.0 { (0.5 * (a - d) / curve).clamp(-0.5, 0.5) as f64 } else { 0.0 }))
 }
 
 fn energy(x: &[f32]) -> f32 {
@@ -1801,6 +1970,77 @@ mod tests {
     }
 
     #[test]
+    fn an_fm_whose_delay_is_sliding_is_aligned() {
+        // the delay is being changed (one of the two played 0.51 % slower)
+        // before the first alignment, and at other rates
+        for (lead, ppm) in [(3.0, -5100.0), (2.0, 3000.0), (3.0, -7300.0)] {
+            let mut aligned = None;
+            let (l, _, _) = run_tempo(
+                lead,
+                34.0,
+                None,
+                |_| ppm,
+                |l, t| {
+                    if l.aligned() {
+                        aligned.get_or_insert(t);
+                    }
+                },
+            );
+            assert!(aligned.is_some_and(|t| t < 30.0), "{ppm} ppm: aligned at {aligned:?} s: {:?}", l.events);
+            assert!(alignment(&l) > 0.95, "{ppm} ppm: correlation {}: {:?}", alignment(&l), l.events);
+        }
+    }
+
+    #[test]
+    fn a_weak_match_counts_once_a_few_agree() {
+        let weak = |o: f64, i: f64| Corr { bands: Bands { mid: 0.2, high: -0.4, ..Default::default() }, ..corr(i, o, 1.0) };
+        let mut l = Linker::new(LinkerConfig::default());
+        let s = RATE as f64;
+        assert!(l.certain(&corr(0.0, 3.0 * s, 1.0)), "a close match counts at once");
+        assert!(!l.certain(&weak(3.0 * s, 0.0)));
+        assert!(!l.certain(&weak(1.0 * s, 2.0 * s)), "another offset starts anew");
+        assert!(!l.certain(&weak(1.0 * s, 4.0 * s)));
+        assert!(l.certain(&weak(1.0 * s, 6.0 * s)));
+        // (one with nothing clear in between starts anew)
+        assert!(!l.certain(&weak(1.0 * s, 8.0 * s)));
+        assert!(!l.certain(&weak(1.0 * s, 10.0 * s)));
+        l.found(Found { epoch: l.epoch, corr: Some(Corr { clear: false, ..weak(1.0 * s, 12.0 * s) }) });
+        assert!(!l.certain(&weak(1.0 * s, 14.0 * s)));
+        // after a dropout one at the delay of before is taken at once
+        l.recent.push_back(1000.0);
+        assert!(!l.certain(&weak(3.0 * s, 16.0 * s)));
+        assert!(l.certain(&weak(1.0 * s, 18.0 * s)));
+    }
+
+    #[test]
+    fn a_repeated_beat_does_not_move_an_fm_that_is_followed() {
+        let (mut l, _, _) = run(2.2, 14.0, None, |_, _| {});
+        let i = l.dab.end() as f64;
+        assert!(l.track_corr > 0.9 && l.tracking(i));
+        let o = l.offset_at(l.offset.unwrap(), i);
+        assert!(l.certain(&corr(i, o, 1.0)));
+        // the same bar a second later, as alike as it gets
+        assert!(!l.certain(&corr(i, o + RATE as f64, 1.0)));
+        // its window is seconds old: no other tempo while the FM is followed
+        assert!(!l.certain(&corr(i, o, 1.005)));
+        // the FM lost: a close match elsewhere is where it is now
+        l.tracked = None;
+        assert!(l.certain(&corr(i, o + RATE as f64, 1.0)));
+    }
+
+    #[test]
+    fn a_correlation_of_audio_placed_anew_meanwhile_is_dropped() {
+        let (mut l, _, _) = run(2.0, 14.0, None, |_, _| {});
+        let now = Instant::now() + Duration::from_secs(20);
+        let job = l.snapshot(now).unwrap();
+        assert!(l.found(job.search()).is_some());
+        let job = l.snapshot(now).unwrap();
+        // DAB comes back after a dropout: other frame indices
+        l.push_dab(&[0.1; 9600], now);
+        assert!(l.found(job.search()).is_none());
+    }
+
+    #[test]
     fn fm_plays_when_dab_has_no_audio() {
         // DAB without audio for the first 12 s (an encoder sending nothing
         // valid), FM wanted: FM plays as it comes; DAB coming later is aligned
@@ -1888,6 +2128,7 @@ mod tests {
             refined: true,
             fresh: true,
             tempo_hint: None,
+            clear: true,
         }
     }
 

@@ -4,7 +4,7 @@ import { ViewHeader } from '../components/common'
 import { TuneLockButton } from '../components/TuneDialog'
 import { startScan, stopScan, selectService, tune } from '../actions'
 import { send } from '../ws'
-import { ago, downloadText, hex, mhz } from '../util'
+import { ago, downloadText, hex, withMhz } from '../util'
 import { useState } from 'react'
 import DxScanner from './DxScanner'
 import ChangesView from './ChangesView'
@@ -31,7 +31,7 @@ export default function ScannerView() {
     [
       'Channel;Frequency;EId;ECC;Label;Services;SNR;TII;LastSeen',
       ...list.map((e) =>
-        [e.channel, e.frequency, hex(e.eid), hex(e.ecc, 2), e.label, e.services.length, e.snr.toFixed(1), e.tii.join(' '), new Date(e.lastSeen * 1000).toISOString()].join(';'),
+        [e.channel, e.frequency ?? '', hex(e.eid), hex(e.ecc, 2), e.label, e.services.length, e.snr.toFixed(1), e.tii.join(' '), new Date(e.lastSeen * 1000).toISOString()].join(';'),
       ),
     ].join('\n')
 
@@ -121,7 +121,7 @@ export default function ScannerView() {
               {list.map((e) => (
                 <tr key={e.channel + e.eid} className={current.valid && current.eid === e.eid && current.channel === e.channel ? 'sel' : ''}>
                   <td onClick={() => tune(e.channel)}>{e.channel}</td>
-                  <td onClick={() => tune(e.channel)}>{mhz(e.frequency)} MHz</td>
+                  <td onClick={() => tune(e.channel)}>{withMhz(e.frequency)}</td>
                   <td>
                     {hex(e.ecc, 2)}
                     {hex(e.eid)}

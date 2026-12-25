@@ -452,7 +452,8 @@ function TiiNow() {
             {t('ensemble')}: <b>{ens.label ?? '-'}</b>
           </div>
           <div>
-            {t('channel')}: <b>{ens.channel ?? '-'}</b> ({ens.frequency ? `${ens.frequency} kHz` : '-'})
+            {t('channel')}: <b>{ens.channel ?? '-'}</b>
+            {ens.frequency ? ` (${ens.frequency} kHz)` : ''}
           </div>
           <div>
             ECC: <b>{ens.eccHex ?? '-'}</b> | EID: <b>{ens.eidHex ?? '-'}</b> | TX: <b>{tii?.eid ? tii.codes.length : '-'}</b>

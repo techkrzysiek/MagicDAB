@@ -282,7 +282,7 @@ impl Slot {
             Input::Recording(_) => "file",
             Input::File(_) => "playback",
         });
-        v["frequency"] = json!(self.frequency);
+        v["frequency"] = json!(view::khz(self.frequency));
         v["connected"] = json!(match &self.input {
             Input::Stream(e) => e.connected.load(std::sync::atomic::Ordering::Relaxed),
             _ => true,
@@ -436,6 +436,11 @@ fn stop(slot: Slot) {
 /// The channel as the band plan writes it ("10c" -> "10C").
 fn band_channel(ch: &str) -> Option<String> {
     canonical_channel(ch).map(str::to_string)
+}
+
+/// The frequency of a known channel (kHz; 0: a virtual one).
+fn slot_frequency(ch: &str) -> Result<u32, String> {
+    canonical_channel(ch).map(|c| channel_frequency(c).unwrap_or(0)).ok_or_else(|| "unknown channel".into())
 }
 
 fn select_json(key: ServiceKey, reason: &str) -> Out {
@@ -663,7 +668,7 @@ impl Radio {
         let ens = e.slot.ensemble_message(&e.channel, &self.fig_cache);
         let s = &e.slot;
         let tii = s.tii.clone().unwrap_or_else(|| {
-            json!({"type": "tii", "codes": [], "known": [], "eid": s.ensemble.eid.map(|e| format!("{e:04X}")), "frequency": s.frequency})
+            json!({"type": "tii", "codes": [], "known": [], "eid": s.ensemble.eid.map(|e| format!("{e:04X}")), "frequency": view::khz(s.frequency)})
         });
         for m in [
             text(&state),
@@ -694,7 +699,7 @@ impl Radio {
 
     /// A receiver for a mapped channel, with the settings of the main one.
     fn open_slot(&self, ch: &str, id: u32) -> Result<Slot, String> {
-        let frequency = channel_frequency(ch).ok_or("unknown channel")?;
+        let frequency = slot_frequency(ch)?;
         let url = self.settings.channel_maps.iter().find(|m| m.channel.eq_ignore_ascii_case(ch)).map(|m| m.url.clone()).unwrap_or_default();
         let rx = ReceiverHandle::start();
         rx.send(RxCommand::TiiMode(self.settings.tii_mode));
@@ -749,7 +754,7 @@ impl Radio {
     /// A receiver playing a DX recording (an .eti file) for a listener, with
     /// the settings of the main one; `ch` is the channel it was recorded on.
     pub(super) fn open_playback_slot(&self, ch: &str, id: u32, path: &std::path::Path) -> Result<Slot, String> {
-        let frequency = channel_frequency(ch).ok_or("unknown channel")?;
+        let frequency = slot_frequency(ch)?;
         let rx = ReceiverHandle::start();
         rx.send(RxCommand::TiiMode(self.settings.tii_mode));
         rx.send(RxCommand::DataServices(self.settings.spi));
@@ -927,7 +932,7 @@ impl Radio {
         let mut v = self.state_json();
         let s = &e.slot;
         v["channel"] = json!(e.channel);
-        v["frequency"] = json!(s.frequency);
+        v["frequency"] = json!(view::khz(s.frequency));
         v["device"] = json!(s.device());
         v["input"] = json!(if matches!(s.input, Input::Recording(_)) { "rf" } else { "eti" });
         v["etiConnected"] = match &s.input {

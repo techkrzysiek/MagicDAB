@@ -10,7 +10,7 @@ import { startRecording, stopRecording } from '../audio/recorder'
 import { player } from '../audio/player'
 import { pageCodec } from '../audio/speaker'
 import { useEffect, useRef } from 'react'
-import { ageShort, ANNOUNCEMENT_TYPES, announcementsFor, announcementSource, channelOrder, componentLabel, dateTime, dlsKey, ensembleEntry, ensembleLabel, findService, fmMhz, fullSid, hex, mhz, playingService, secondaries, slideInfo, whenShort } from '../util'
+import { ageShort, ANNOUNCEMENT_TYPES, announcementsFor, announcementSource, channelOrder, componentLabel, dateTime, dlsKey, ensembleEntry, ensembleLabel, findService, fmMhz, fullSid, hex, mhz, playingService, secondaries, slideInfo, whenShort, withMhz } from '../util'
 import type { Announcement } from '../util'
 import { announcementBack, goBack, listenToAnnouncement } from '../announcements'
 import type { Service, Linking, LinkInfo, EnsembleEntry } from '../types'
@@ -355,7 +355,7 @@ function OtherMuxes({ svc }: { svc: Service }) {
                   selectService(sid, 0, e.channel)
                 }}
               >
-                <span className="mux-ch" title={`${mhz(e.frequency)} MHz`}>
+                <span className="mux-ch" title={withMhz(e.frequency) || undefined}>
                   {e.channel}
                 </span>
                 <span className="mux-label">{e.label}</span>
@@ -492,8 +492,8 @@ function ServicePanel({ svc }: { svc?: Service }) {
       <div className="sp-head">
         <Logo label={svc.label} sid={svc.sid} plain={!!svc.scids} onClick={() => useStore.getState().set({ logoDialog: svc.sid })} />
         <div className="name" title={svc.long ?? svc.label}>{svc.long || svc.label}</div>
-        <OtherMuxes svc={svc} />
         <ListenerCount sid={svc.sid} />
+        <OtherMuxes svc={svc} />
         {!svc.scids && <FavStar sid={svc.sid} />}
       </div>
       {!!svc.scids && <div className="hint sp-secondary">{t('secondary_in').replace('{s}', parentLabel ?? '')}</div>}
@@ -694,7 +694,7 @@ export function ChannelRow({ className }: { className?: string }) {
           <ChevronLeft />
         </button>
       )}
-      <span className="freq">{state ? `${mhz(state.frequency)} MHz` : ''}</span>
+      <span className="freq">{withMhz(state?.frequency)}</span>
       {!fixed && (
         <button className="icon-btn" onClick={() => stepChannel(1)} title={t('next_channel')} aria-label={t('next_channel')}>
           <ChevronRight />

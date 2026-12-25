@@ -3,7 +3,7 @@ import L from 'leaflet'
 import { useStore, useChannelAllowed, fixedChannelOf, load, save } from '../store'
 import { useT } from '../i18n'
 import { send } from '../ws'
-import { channelOrder, dayClockTime, downloadText, kw, mhz, utcMark } from '../util'
+import { channelOrder, dayClockTime, downloadText, isVirtual, kw, mhz, utcMark } from '../util'
 import { Flag, esc, useDismiss } from '../components/common'
 import type { DxResult } from '../types'
 
@@ -24,7 +24,7 @@ function sortValue(r: DxResult, k: SortKey): number | string | null {
     case 'channel':
       return channelOrder(r.channel)
     case 'frequency':
-      return r.frequency
+      return r.frequency || null
     case 'ueid':
       return r.ueid
     case 'label':
@@ -59,7 +59,9 @@ export default function DxScanner() {
   const fixed = useStore(fixedChannelOf)
   // (listeners: the channels they may tune to)
   const allowed = useChannelAllowed()
-  const all = (hello?.channels ?? []).map((c) => c.name).filter((n) => !n.endsWith('N') && allowed(n))
+  // (nothing from afar on a stream's channel: only without a tuner, where all are streams)
+  const noTuner = useStore((s) => !!s.state?.noTuner)
+  const all = (hello?.channels ?? []).map((c) => c.name).filter((n) => (noTuner || !isVirtual(n)) && allowed(n))
   // (the choices of the last scan, in this browser; channels: null for all of them)
   const [mode, setModeState] = useState(() => load('dxScanMode', 'normal'))
   const [cycles, setCyclesState] = useState(() => load('dxScanCycles', 1))
@@ -183,7 +185,7 @@ export default function DxScanner() {
     [
       'Time;Channel;Frequency;UEID;Label;Services;SNR;Main;Sub;Level;Location;Power;Distance;Azimuth;Latitude;Longitude',
       ...unhidden.map((r) =>
-        [new Date(r.time * 1000).toISOString(), r.channel, r.frequency, r.ueid, r.label, r.services, r.snr, r.main ?? '', r.sub ?? '', r.level ?? '', r.location ?? '', r.power ?? '', r.distance ?? '', r.azimuth ?? '', r.lat ?? '', r.lon ?? ''].join(';'),
+        [new Date(r.time * 1000).toISOString(), r.channel, r.frequency || '', r.ueid, r.label, r.services, r.snr, r.main ?? '', r.sub ?? '', r.level ?? '', r.location ?? '', r.power ?? '', r.distance ?? '', r.azimuth ?? '', r.lat ?? '', r.lon ?? ''].join(';'),
       ),
     ].join('\n')
 
@@ -197,7 +199,7 @@ export default function DxScanner() {
       const key = `${r.time}/${r.channel}/${r.ueid}`
       if (key !== last) {
         last = key
-        tx.push({ timestamp: utc(r.time), frequency: r.frequency, ueid: r.ueid, label: r.label, snr: r.snr, numServices: r.services, channel: r.channel, tii: [] })
+        tx.push({ timestamp: utc(r.time), frequency: r.frequency || null, ueid: r.ueid, label: r.label, snr: r.snr, numServices: r.services, channel: r.channel, tii: [] })
       }
       if (r.main === null || r.sub === null) continue
       ;(tx[tx.length - 1].tii as unknown[]).push({

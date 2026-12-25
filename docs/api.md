@@ -68,6 +68,10 @@ instead (`X-MagicDAB-Proxy-Token`, [embedding.md](embedding.md)).
 | `GET /monitor` | every multiplex decoded and every station's loudness and errors |
 | `GET /metrics` | the same in Prometheus text format |
 
+N1 to N19 are channels for EDI/ETI streams only (`PUT /sources/N1`): they
+cover no channel of the band, have no frequency (`null`) and are in
+`/channels` while a stream is on them.
+
 Sound: `/stream/<SId>.opus` (Settings > Receiver > Streams on) is an Ogg Opus
 stream with the DLS as ICY title.
 

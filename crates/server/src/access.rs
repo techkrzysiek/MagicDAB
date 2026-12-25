@@ -1176,7 +1176,9 @@ mod tests {
         let allowed = clean_channels(["5a", "12c", "12C", "13X", " 9a "].into_iter());
         assert_eq!(allowed, vec!["5A", "12C", "9A"]);
         assert!(channel_allowed(&allowed, "12c") && channel_allowed(&allowed, "5A"));
-        assert!(!channel_allowed(&allowed, "5B"));
+        assert!(!channel_allowed(&allowed, "5B") && !channel_allowed(&allowed, "N1"));
+        // (the channels of streams too)
+        assert_eq!(clean_channels(["n1", "N20", "N12"].into_iter()), vec!["N1", "N12"]);
     }
 
     #[test]

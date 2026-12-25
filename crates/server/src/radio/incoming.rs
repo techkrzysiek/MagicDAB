@@ -133,7 +133,12 @@ impl Radio {
                             self.stop_scan();
                         }
                         log::info!("client {client} ({}) tunes to {ch} for {}", self.client_ip(client), self.service_name(key.sid));
-                        self.tune(&ch);
+                        if !self.tune(&ch) {
+                            // (a link to a station of a stream that is gone: nobody is moved)
+                            self.notice(client, "warning", "mux_unavailable");
+                            self.send_initial_service(client);
+                            return;
+                        }
                         // everybody on the main receiver follows the new multiplex
                         self.main_service = Some(key);
                         self.remember_station(key);

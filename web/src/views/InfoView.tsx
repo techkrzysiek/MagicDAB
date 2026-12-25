@@ -5,7 +5,7 @@ import { useT } from '../i18n'
 import { ViewHeader, CacheTag, Logo } from '../components/common'
 import { Metric, NowDetails } from '../components/NowDetails'
 import { JournalineList, journalineSources, openJournaline } from '../components/Journaline'
-import { ANNOUNCEMENT_TYPES, downloadText, fmMhz, formatDuration, hex, mhz } from '../util'
+import { ANNOUNCEMENT_TYPES, downloadText, fmMhz, formatDuration, hex, mhz, withMhz } from '../util'
 import { send, downloadFile } from '../ws'
 import type { Ensemble, Service, Subchannel } from '../types'
 
@@ -40,7 +40,7 @@ function ensembleCsv(ens: Ensemble) {
     s.components.map((c) => {
       const sc = ens.subchannels?.find((x) => x.id === c.subch)
       return [
-        ens.channel ?? '', ens.frequency, ens.eidHex ?? '', ens.eccHex ?? '', ens.label ?? '', s.sidHex, s.label, s.short,
+        ens.channel ?? '', ens.frequency ?? '', ens.eidHex ?? '', ens.eccHex ?? '', ens.label ?? '', s.sidHex, s.label, s.short,
         s.ptyName ?? '', c.language ?? s.language ?? '', s.countryName ?? '', c.label ?? s.label, c.type, sc?.id ?? '',
         sc?.start ?? '', sc?.size ?? '', sc?.protection ?? c.protection ?? '', c.bitrate ?? '',
         c.tmid === 0 ? (c.ctype === 63 ? 'DAB+' : 'DAB') : '', c.userApps.map((u) => u.name).join(', '),
@@ -80,7 +80,7 @@ function EnsembleHead({ ens }: { ens: Ensemble }) {
       </div>
       <div className="ens-facts">
         <span>
-          <b>{ens.channel}</b> {mhz(ens.frequency)} MHz
+          <b>{ens.channel}</b> {withMhz(ens.frequency)}
         </span>
         <span>
           EId <b className="mono">{ens.eidHex}</b>
