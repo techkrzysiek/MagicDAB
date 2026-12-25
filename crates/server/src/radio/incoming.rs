@@ -232,7 +232,12 @@ impl Radio {
                 let traffic = msg["traffic"].as_bool();
                 let monitor = msg["monitor"].as_bool();
                 let spi_carousel = msg["spiCarousel"].as_bool();
+                let scanner = msg["scanner"].as_bool();
+                let had_scanner = self.hub.subscribed(client).is_some_and(|s| s.scanner);
                 self.hub.update(client, |c| {
+                    if let Some(v) = scanner {
+                        c.subs.scanner = v;
+                    }
                     if let Some(v) = spi_carousel {
                         c.subs.spi_carousel = v;
                     }
@@ -270,6 +275,11 @@ impl Radio {
                     log::info!("client {client} watches the signal, stopping background scan");
                     self.stop_scan();
                     self.idle_since = None;
+                }
+                // (the list whole, its changes from then on; a page that says again
+                // what it watches has it)
+                if scanner == Some(true) && !had_scanner {
+                    self.hub.send(client, text(&self.dx.json()));
                 }
                 // the log is for admins only (as its new lines, ws.rs): it holds
                 // the addresses of listeners and the password generated at the
@@ -397,12 +407,27 @@ impl Radio {
                     self.stop_scan();
                     // (stopped by hand: no idle scan again until the tuner has been idle a while)
                     self.idle_since = None;
+                } else if msg["action"].as_str() == Some("clear") {
+                    // (the transmitters heard: whoever may choose what is scanned)
+                    if self.hub.may_tune(client) {
+                        self.dx.clear();
+                    } else {
+                        self.notice(client, "warning", "scan_restricted");
+                    }
                 } else {
                     log::info!("client {client} ({}) started a band scan", self.client_ip(client));
                     let only = self.only_channels(client);
                     let limited = !only.is_empty();
+                    // (chosen speed, order, channels, on and on: minutes without the
+                    // listeners' station, not for any of them even with the tuner free)
+                    let chosen = ["mode", "order", "passes", "channels"].iter().any(|k| !msg[*k].is_null());
+                    let plan = if chosen && self.hub.may_tune(client) { ScanPlan::asked(&msg) } else { ScanPlan::once() };
+                    if self.scan.as_ref().is_some_and(|s| s.silent) && plan.logged {
+                        // (the background scan gives way to one somebody asks for)
+                        self.stop_scan();
+                    }
                     if self.scan.is_none() {
-                        if !self.start_scan_with(false, None, None, only) {
+                        if !self.start_scan_with(false, plan, only) {
                             if self.device_error.is_some() && !self.device_running {
                                 self.notice(client, "warning", "scan_no_device");
                             } else if limited {
@@ -414,52 +439,10 @@ impl Radio {
                     }
                 }
             }
-            "dxScan" => {
-                // (minutes on every channel, the listeners' station gone: not
-                // for any listener even with the tuner free)
-                if !self.hub.may_tune(client) {
-                    self.notice(client, "warning", "dx_scan_restricted");
-                    return;
-                }
-                if self.fixed_channel.is_some() && msg["action"].as_str() == Some("start") {
-                    self.notice(client, "warning", "channel_fixed");
-                    return;
-                }
-                match msg["action"].as_str() {
-                    Some("start") => {
-                        if self.scan.is_some() {
-                            self.stop_scan();
-                        }
-                        let mode = serde_json::from_value(msg["mode"].clone()).unwrap_or(ScanMode::Normal);
-                        let cycles = msg["cycles"].as_u64().unwrap_or(1) as u32;
-                        let channels: Vec<String> = msg["channels"]
-                            .as_array()
-                            .map(|a| a.iter().filter_map(|c| c.as_str().map(|s| s.to_string())).collect())
-                            .unwrap_or_default();
-                        let dx = DxScan { mode, cycle: 0, cycles, tii: HashMap::new(), snr: f32::NEG_INFINITY };
-                        let only = self.only_channels(client);
-                        let limited = !only.is_empty();
-                        if !self.start_scan_with(false, Some(dx), Some(channels), only) {
-                            if limited {
-                                self.notice(client, "warning", "channel_not_allowed");
-                            }
-                        } else if let Some(s) = self.scan.as_mut() {
-                            // (the DX scanner is the admin's or the tuning password's)
-                            s.privileged = true;
-                        }
-                    }
-                    Some("stop") => self.stop_scan(),
-                    Some("clear") => {
-                        self.dx_results.clear();
-                        self.dx_dirty = true;
-                    }
-                    _ => {}
-                }
-            }
             "dxHide" => {
-                // (whoever may run the DX scanner: the lists are of its results)
+                // (whoever may choose what is scanned: the lists are of its results)
                 if !self.hub.may_tune(client) {
-                    self.notice(client, "warning", "dx_scan_restricted");
+                    self.notice(client, "warning", "scan_restricted");
                     return;
                 }
                 if self.dx_hidden.apply(&msg) {

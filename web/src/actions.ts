@@ -276,9 +276,11 @@ export function unbanAddress(address: string) {
   send({ type: 'unban', address })
 }
 
-export function startScan() {
+/** `plan`: chosen on the scanner's page (the admin or the tuning password);
+ *  without one the scan goes once through the band. passes 0: on and on. */
+export function startScan(plan?: { mode: string; order: string; passes: number; channels?: string[] }) {
   if (tuneRefused(useStore.getState())) return
-  send({ type: 'scan', action: 'start' })
+  send({ type: 'scan', action: 'start', ...plan })
 }
 
 export function stopScan() {

@@ -257,6 +257,13 @@ function handleText(m: any) {
     case 'dxResults':
       st.set({ dxResults: m.results ?? [] })
       break
+    case 'dxRows': {
+      // (rows that changed since the whole list, and new ones)
+      const rows = new Map(st.dxResults.map((r) => [r.id, r]))
+      for (const r of m.rows ?? []) rows.set(r.id, r)
+      st.set({ dxResults: [...rows.values()] })
+      break
+    }
     case 'dxHidden':
       st.set({ dxHidden: { transmitters: m.transmitters ?? [], multiplexes: m.multiplexes ?? [] } })
       break
@@ -815,7 +822,7 @@ setInterval(() => {
 
 // current subscriptions derived from the visible view
 // (the program's sound output: its buffer and loudness while the page is seen)
-let subs = { spectrum: false, tiiPairs: false, log: false, linking: false, serverStats: false, speaker: !document.hidden, journaline: false, traffic: false, monitor: false, spiCarousel: false }
+let subs = { spectrum: false, tiiPairs: false, log: false, linking: false, serverStats: false, speaker: !document.hidden, journaline: false, traffic: false, monitor: false, spiCarousel: false, scanner: false }
 document.addEventListener('visibilitychange', () => {
   if (subs.speaker === document.hidden) setSubscriptions({ speaker: !document.hidden })
 })

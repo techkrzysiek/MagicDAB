@@ -115,10 +115,14 @@ export interface ScanState {
   index: number
   total: number
   channel: string | null
+  /** in this pass: channels with a multiplex */
   found: number
   /** stations found (one on several channels once) */
   stations?: number
-  dx: { mode: string; cycle: number; cycles: number } | null
+  transmitters?: number
+  /** the pass going on, of how many (0: until it is stopped) */
+  pass?: number
+  passes?: number
   /** What keeps the scan on this channel, and for how long still (seconds when sent). */
   wait?: { reason: 'dxRecording' | 'newMux'; seconds: number } | null
   /** Started by the admin or with the tuning password: only they may stop it. */
@@ -726,8 +730,15 @@ export interface DxHidden {
   multiplexes: { ueid: string; label: string }[]
 }
 
+/** A transmitter as the scans heard it (server dxlog.rs): its last reception,
+ *  the first one, how many and the best SNR. Without a code (main null): a
+ *  multiplex heard without one. */
 export interface DxResult {
+  id: number
   time: number
+  first: number
+  count: number
+  best: number
   channel: string
   frequency: number
   ueid: string

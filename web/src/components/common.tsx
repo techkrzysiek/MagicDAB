@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode, type RefObject } from 'react'
+import { useEffect, useState, type ReactNode, type RefObject } from 'react'
 import { Headphones, Heart } from 'lucide-react'
 import { useStore } from '../store'
 import { dateTime, initials, playingService, serviceColor, whenShort } from '../util'
@@ -27,6 +27,19 @@ export function useDismiss(refs: RefObject<HTMLElement | null>[], open: boolean,
       document.removeEventListener('keydown', key)
     }
   }, [open])
+}
+
+/** Whether a media query holds, also after the window changed. */
+export function useMedia(query: string) {
+  const [holds, setHolds] = useState(() => window.matchMedia(query).matches)
+  useEffect(() => {
+    const mq = window.matchMedia(query)
+    const f = () => setHolds(mq.matches)
+    f()
+    mq.addEventListener('change', f)
+    return () => mq.removeEventListener('change', f)
+  }, [query])
+  return holds
 }
 
 /** Scroll the list that contains `el` (not the page) so that `el` is visible. */

@@ -7,7 +7,8 @@ listeners in the browser, each on the station of their choice.
   IQ recordings.
 - **Decoding:** written from scratch in Rust: OFDM, FIC/MSC, DAB+,
   slideshow, DLS/DL+, SPI/EPG, TII.
-- **DX:** band scan and DX scan, TII with a transmitter database and map, a
+- **DX:** a scanner (once or continuously, by hand or while nobody listens) that
+  lists the transmitters heard, TII with a transmitter database and map, a
   change log of the multiplexes (also to Discord and Telegram), ETI
   recordings of multiplexes heard for the first time and a report of their
   first minute (mean and peak SNR, transmitters by TII with distance and
@@ -58,7 +59,7 @@ Help, ideas, tunnels for your server and the multiplex changes heard by MagicDAB
 | rtl_tcp | an RTL-SDR on another computer, over the network |
 | HackRF One | receive only, the amplifier always off, LNA and VGA set by the software AGC or by hand (`--hackrf`); Linux and Docker (libhackrf) |
 | SoapySDR receivers, e.g. SDRplay RSP | any receiver with a SoapySDR 0.8 module that does 2.048 MS/s (`--soapy driver=sdrplay`); SoapySDR and the module are installed separately, see [docs/soapysdr.md](docs/soapysdr.md). Not tested by us on every model |
-| DTR-100 / wRadio C100 USB DAB+ dongle | the dongle demodulates by itself: no spectrum, TII, DX scan or gain control |
+| DTR-100 / wRadio C100 USB DAB+ dongle | the dongle demodulates by itself: no spectrum, TII or gain control |
 | ETI / EDI streams | `eti+tcp://host:port`, `edi+tcp://host:port`, mapped to channels: N1 to N19 beside the band, or one of the band |
 | IQ recordings | `.uff`, raw u8 / s16 at 2.048 MS/s (`.raw`, `.iq`, `.cu8`, `.s16`, `.cs16`, `.bin`), played as channels |
 | FM-DX-Tuner (TEF668x) | FM only, for DAB/FM service following |

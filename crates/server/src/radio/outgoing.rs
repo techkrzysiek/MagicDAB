@@ -163,9 +163,13 @@ impl Radio {
                 "index": s.index,
                 "total": s.channels.len(),
                 "channel": s.channels.get(s.index),
+                // (in this pass)
                 "found": s.found,
                 "stations": s.stations.len(),
-                "dx": s.dx.as_ref().map(|d| json!({"mode": d.mode, "cycle": d.cycle + 1, "cycles": d.cycles})),
+                "transmitters": s.transmitters.len(),
+                // (0 passes: on and on)
+                "pass": s.pass + 1,
+                "passes": s.plan.passes,
                 // what keeps it on this channel, and for how long still (seconds)
                 "wait": self.dxrec_remaining().map(|t| json!({"reason": "dxRecording", "seconds": t}))
                     .or_else(|| self.newmux_remaining().map(|t| json!({"reason": "newMux", "seconds": t}))),
@@ -440,9 +444,6 @@ impl Radio {
         }
         self.hub.send(client, text(&self.spi.list_json(&self.logo_sids())));
         self.hub.send(client, text(&self.spi.epg_index_json()));
-        if !self.dx_results.is_empty() {
-            self.hub.send(client, text(&self.dx_json()));
-        }
         self.hub.send(client, text(&self.dx_hidden.json()));
         self.hub.send(client, text(&dls_lines_json(&self.services)));
         let recent: Vec<&changes::ChangeEvent> = self.changes.recent.iter().rev().take(200).collect();

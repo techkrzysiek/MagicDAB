@@ -44,6 +44,7 @@ mod dxrec;
 mod follow;
 mod gate;
 mod gps;
+mod heard;
 mod incoming;
 mod listening;
 mod login;
@@ -66,6 +67,7 @@ use outgoing::{
     signal_json, slide_progress_json, stats_json, text_json_vis, time_json,
 };
 use rx::{slideshow_app, xpad_ua};
+use scan::ScanPlan;
 use slides::{load_slide_cache, slide_category, slide_header, slide_key};
 
 pub enum Command {
@@ -182,71 +184,24 @@ enum ScanPhase {
     Clips,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ScanMode {
-    Fast,
-    Normal,
-    Precise,
-}
-
-impl ScanMode {
-    fn dwell(self) -> Duration {
-        match self {
-            ScanMode::Fast => Duration::from_secs(4),
-            ScanMode::Normal => Duration::from_secs(8),
-            ScanMode::Precise => Duration::from_secs(16),
-        }
-    }
-}
-
-/// Continuous DX scanning (TII monitoring), does not modify the service list.
-struct DxScan {
-    mode: ScanMode,
-    cycle: u32,
-    cycles: u32,
-    tii: HashMap<(u8, u8), f32>,
-    snr: f32,
-}
-
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DxResult {
-    time: i64,
-    channel: String,
-    frequency: u32,
-    ueid: String,
-    eid: u16,
-    label: String,
-    services: usize,
-    snr: f64,
-    main: Option<u8>,
-    sub: Option<u8>,
-    level: Option<f64>,
-    location: Option<String>,
-    lat: Option<f64>,
-    lon: Option<f64>,
-    /// The transmitter's site above sea level and its antenna above the ground, m.
-    altitude: Option<f64>,
-    height: Option<f64>,
-    power: Option<f32>,
-    distance: Option<f64>,
-    azimuth: Option<f64>,
-    country: Option<String>,
-}
-
 struct BandScan {
+    plan: scan::ScanPlan,
+    /// The passes done, and the channels of this one with its place in them.
+    pass: u32,
     channels: Vec<String>,
     index: usize,
-    /// A background or DX scan over the air: every channel it covers, each
+    /// In a random order over the air: every channel it covers, each
     /// pass taken from it in a new order (radio/scan.rs pass_order).
     pool: Option<Vec<String>>,
     phase: ScanPhase,
     since: Instant,
+    /// What this pass found: channels with a multiplex, stations (ECC, SId of the
+    /// radio stations: one on several channels once) and transmitters
+    /// (channel, EId, TII code).
     found: usize,
-    /// The stations it found (ECC, SId of the radio stations): one on several
-    /// channels once.
     stations: HashSet<(u8, u32)>,
+    transmitters: HashSet<(String, u16, u8, u8)>,
+    /// In the background, while nobody listens.
     silent: bool,
     return_to: Option<(String, Option<ServiceKey>)>,
     /// Codes decoded on the channel scanned now.
@@ -254,7 +209,9 @@ struct BandScan {
     /// TII results (integration periods) on the channel scanned now: a
     /// complete multiplex waits for some of them (radio/scan.rs), so that its codes come along.
     tii_results: u32,
-    dx: Option<DxScan>,
+    /// The level of each code there (dB), and the best SNR.
+    levels: HashMap<(u8, u8), f32>,
+    snr: f32,
     /// The channel is being tried at another gain than its usual one, the
     /// gains still to try there (table indices, radio/scan.rs gain_ladder), the
     /// ceiling of the try running, and whether a DAB signal showed at all.
@@ -262,11 +219,17 @@ struct BandScan {
     gain_ladder: Option<Vec<usize>>,
     gain_tried: Option<usize>,
     seen_signal: bool,
-    /// For the server map's scan report: when it began, what each channel
-    /// gave, what the current one gave so far.
+    /// For the server map's scan report: since when it is, what each channel
+    /// gave, when the last one went, what the current channel gave so far.
     started: i64,
     report: Vec<Value>,
+    reported: Option<Instant>,
     found_here: Vec<Value>,
+    /// The station list got something new since the pages have it, and when they got it.
+    list_news: bool,
+    list_sent: Instant,
+    /// Its files, when it was started on the scanner's page.
+    log: Option<crate::dxlog::ScanLog>,
     /// Started by the admin or with the tuning password: a listener without
     /// either may not stop it, nor tune away from it (radio/incoming.rs).
     privileged: bool,
@@ -380,7 +343,7 @@ pub struct Radio {
     scan: Option<BandScan>,
     idle_since: Option<Instant>,
     last_idle_scan: Option<Instant>,
-    /// Passes of background and DX scans since the start, and the SNR of the
+    /// Passes of the background scan since the start, and the SNR of the
     /// last scans of each channel (0 for nothing found): strong locals are left
     /// out of most passes (radio/scan.rs).
     scan_passes: u64,
@@ -466,13 +429,13 @@ pub struct Radio {
     /// The last new logo, and the last list of them sent to everybody.
     logos_changed: Option<Instant>,
     logos_sent: Option<Instant>,
-    dx_results: Vec<DxResult>,
-    /// The DX results not yet in data/scanner (dx-results.json and the logs).
-    dx_unsaved: bool,
-    dx_saved: Instant,
-    /// Transmitters and multiplexes left out of the DX results (data/dx-hidden.json).
+    /// The transmitters heard (data/scanner), and those noted of the channel
+    /// tuned without a scan (radio/heard.rs), when last.
+    dx: crate::dxlog::DxLog,
+    dx_noted: HashSet<(u8, u8)>,
+    dx_noted_at: Instant,
+    /// Transmitters and multiplexes left out of that list (data/dx-hidden.json).
     dx_hidden: crate::dxhidden::DxHidden,
-    dx_dirty: bool,
     recording: Vec<ServiceKey>,
     changes: ChangeTracker,
     /// The change log of the last 30 days went to the server map (once a run).
@@ -654,7 +617,7 @@ impl Radio {
         }
         let gain_seek = GainSeeker::load(&data_dir.join("gains.json"));
         let dx_hidden = crate::dxhidden::DxHidden::load(&data_dir);
-        let dx_results = scan::load_dx_results(&data_dir);
+        let dx = crate::dxlog::DxLog::load(&data_dir);
         let dyn_labels = crate::dynlabels::DynamicLabels::load(&data_dir.join("dynlabels.json"));
         if txdb.count > 0 {
             log::info!("transmitter database: {} entries", txdb.count);
@@ -791,11 +754,10 @@ impl Radio {
             logos_dirty: false,
             logos_changed: None,
             logos_sent: None,
-            dx_results,
-            dx_unsaved: false,
-            dx_saved: Instant::now(),
+            dx,
+            dx_noted: HashSet::new(),
+            dx_noted_at: Instant::now(),
             dx_hidden,
-            dx_dirty: false,
             recording: Vec::new(),
             changes,
             changes_mapped: false,
@@ -844,6 +806,9 @@ impl Radio {
         self.tunnel.apply(&self.settings.tunnel, port);
         self.note_tunnel_server();
         self.server_map.configure(crate::servermap::Target::from_settings(&self.settings), false);
+        if self.dx.first_time() {
+            self.seed_transmitters();
+        }
         self.fixed_channel = self.compute_fixed_channel();
         if let Some(ch) = self.fixed_channel.clone() {
             log::info!("input with a single channel: staying on {ch}");
@@ -1520,8 +1485,8 @@ impl Radio {
             self.check_update();
         }
         // by itself when no one listens (once per check: not again after an error)
-        // and nothing runs that a restart would end: the DX scanner, a band scan
-        // somebody started, a recording (a background scan only passes by)
+        // and nothing runs that a restart would end: a scan somebody started, a
+        // recording (a background scan only passes by)
         // (not on Android: the app installs, and Android asks the user)
         let busy = self.scan.as_ref().is_some_and(|s| !s.silent) || self.raw_recorder.lock().is_some() || self.dxrec_recording();
         if self.settings.update_auto
@@ -1704,15 +1669,16 @@ impl Radio {
         } else if self.raw_recorder.lock().is_some() && self.last_status.elapsed() > Duration::from_secs(1) {
             self.broadcast_raw_state();
         }
-        if self.dx_dirty {
-            self.dx_dirty = false;
-            self.dx_unsaved = true;
-            self.hub.broadcast_all(text(&self.dx_json()));
+        if let Some(m) = self.dx.news() {
+            self.hub.broadcast(text(&m), |c| c.subs.scanner);
         }
-        // (on the disk within half a minute: a crash, a power cut or a restart
-        // keeps the log; the scanner's own files at the end of each cycle)
-        if self.dx_unsaved && self.dx_saved.elapsed() > Duration::from_secs(30) {
-            self.save_dx_results();
+        // (a scan somebody started: on the disk within half a minute, a crash, a
+        // power cut or a restart keeps it; the background scan goes on day and
+        // night, and a flash memory wears out)
+        let logged = self.scan.as_ref().is_some_and(|s| s.log.is_some());
+        self.dx.save_if_due(Duration::from_secs(if logged { 30 } else { 900 }));
+        if let Some(l) = self.scan.as_mut().and_then(|s| s.log.as_mut()) {
+            l.write_if_due(self.settings.location.as_ref());
         }
         // (the whole list goes to everybody: once a burst of logos is over -
         // RadioDNS brings hundreds within seconds - and not more often than
@@ -1862,6 +1828,7 @@ impl Radio {
         self.dyn_labels.save(&self.data_dir.join("dynlabels.json"), true);
         self.store.save(&self.settings);
         self.service_list.save(&self.data_dir);
+        self.dx.save();
         self.save_places();
     }
 }

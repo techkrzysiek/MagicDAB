@@ -62,6 +62,8 @@ pub enum ApiRequest {
     },
     Scan {
         start: bool,
+        /// Its choices as sent (scan.rs ScanPlan::asked), null for none.
+        plan: Value,
         who: String,
         admin: bool,
     },
@@ -272,7 +274,7 @@ impl Radio {
                 ok(self.app_now())
             }
             ApiRequest::AppNow => ok(self.app_now()),
-            ApiRequest::Scan { start, who, admin } => {
+            ApiRequest::Scan { start, plan, who, admin } => {
                 if !start {
                     if self.scan.is_some() {
                         log::info!("API ({who}): scan stopped");
@@ -287,7 +289,8 @@ impl Radio {
                 if self.scan.is_none() {
                     // (below admin: the channels listeners may tune, Settings > Access)
                     let only = if admin { Vec::new() } else { self.settings.access.allowed_channels.clone() };
-                    if !self.start_scan_with(false, None, None, only) {
+                    let plan = ScanPlan { logged: false, ..ScanPlan::asked(&plan) };
+                    if !self.start_scan_with(false, plan, only) {
                         return error(503, "no receiver to scan with");
                     }
                     if let Some(s) = self.scan.as_mut() {
@@ -447,8 +450,8 @@ impl Radio {
             "searching": self.mux_follow.searching(),
             // (the tuner works: without it the car says to plug it in, not that it searches)
             "device": self.device_running,
-            // (a band scan by hand, not one in the background or a DX scan: the car shows its progress)
-            "scan": self.scan.as_ref().filter(|s| s.dx.is_none() && !s.silent).map(|s| json!({
+            // (a band scan by hand, not one in the background or one that goes on and on: the car shows its progress)
+            "scan": self.scan.as_ref().filter(|s| !s.silent && s.plan.passes == 1).map(|s| json!({
                 "channel": s.channels.get(s.index),
                 "index": (s.index + 1).min(s.channels.len()),
                 "total": s.channels.len(),

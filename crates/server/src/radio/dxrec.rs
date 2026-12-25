@@ -83,7 +83,7 @@ impl Radio {
         }
     }
 
-    /// From a band or DX scan, done with a channel: its multiplex is recorded
+    /// From a scan, done with a channel: its multiplex is recorded
     /// when it comes from farther than the setting (its nearest transmitter
     /// heard by TII, `heard`, else its nearest one known), unless it was from
     /// that transmitter within FAR_AGAIN. True when it started.

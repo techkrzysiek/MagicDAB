@@ -280,7 +280,7 @@
           "receiver"
         ],
         "summary": "Start or stop a band scan",
-        "description": "The scan goes through the band and fills the station list; listeners of other levels cannot stop it. Level: tune.",
+        "description": "The scan goes through the channels, fills the station list and notes the transmitters heard; listeners of other levels cannot stop it. Level: tune.",
         "requestBody": {
           "required": true,
           "content": {
@@ -297,6 +297,36 @@
                       "start",
                       "stop"
                     ]
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "fast",
+                      "normal",
+                      "precise"
+                    ],
+                    "description": "At least 4, 8 or 16 s on a multiplex. Left out: as long as its stations take."
+                  },
+                  "order": {
+                    "type": "string",
+                    "enum": [
+                      "band",
+                      "random"
+                    ],
+                    "description": "As in the band (the default), or a new order in every pass, strong local channels only in every third."
+                  },
+                  "passes": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 1,
+                    "description": "Times through the channels, 0: until it is stopped."
+                  },
+                  "channels": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Left out: the channels of the settings."
                   }
                 }
               }

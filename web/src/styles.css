@@ -3846,10 +3846,188 @@ table.table {
 }
 
 .dx-map {
-  height: 300px;
+  height: 100%;
   border-radius: 12px;
   overflow: hidden;
   border: 1px solid var(--divider-soft);
+}
+
+/* the scanner: its controls, the lists and the map of what the scans heard */
+.scan-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  background: var(--bg-light);
+  border: 1px solid var(--divider-soft);
+  border-radius: 12px;
+}
+
+.scan-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.scan-row .seg.small button {
+  padding: 5px 14px;
+}
+
+.scan-row select {
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
+  background: var(--input-bg);
+  color: var(--text);
+}
+
+.scan-prog {
+  flex: 1;
+  min-width: 200px;
+}
+
+.scan-prog .progress {
+  max-width: 460px;
+  margin-top: 6px;
+}
+
+.scan-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.scan-chips .btn {
+  padding: 4px 10px;
+}
+
+.scan-cols.beside {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.scan-list {
+  min-width: 0;
+}
+
+.scan-head {
+  margin-bottom: 10px;
+}
+
+.scan-tools {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.scan-tools .btn {
+  padding: 7px 13px;
+}
+
+.scan-foot {
+  margin-top: 12px;
+}
+
+.scan-map {
+  position: relative;
+  height: 60vh;
+  min-height: 320px;
+  /* (its own layers stay below the menus) */
+  isolation: isolate;
+}
+
+.beside .scan-map {
+  position: sticky;
+  top: 0;
+  height: calc(100vh - 322px);
+  min-height: 420px;
+}
+
+/* (the multiplex received now) */
+.table tr.scan-now td:first-child {
+  box-shadow: inset 3px 0 var(--accent);
+}
+
+.table tr.scan-tx td {
+  background: color-mix(in srgb, var(--highlight) 45%, transparent);
+  font-size: 13px;
+}
+
+.table tr.scan-tx.sel td {
+  background: var(--highlight);
+}
+
+.table.scan-table th,
+.table.scan-table td {
+  padding-left: 6px;
+  padding-right: 6px;
+}
+
+/* (a long heading on two lines, rather than a table wider than its place) */
+.table.scan-table th {
+  white-space: normal;
+  vertical-align: bottom;
+}
+
+/* (the mark of the sorted column in the space between two: the columns keep their width) */
+.table.scan-table th .sort-mark {
+  position: absolute;
+  width: auto;
+  margin-left: 1px;
+}
+
+.scan-table .scan-loc {
+  max-width: 330px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.scan-btns {
+  text-align: right;
+}
+
+.scan-btns .icon-btn {
+  padding: 2px;
+  margin-left: 6px;
+  opacity: 0.55;
+}
+
+.scan-btns .icon-btn:hover {
+  opacity: 1;
+}
+
+.scan-btns .icon-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.scan-two > * {
+  display: block;
+}
+
+@media (max-width: 760px) {
+  .scan-row {
+    gap: 8px;
+  }
+  .scan-row .btn {
+    padding: 7px 10px;
+  }
+  .scan-row .seg.small button {
+    padding: 6px 12px;
+  }
+  .scan-row select {
+    padding: 0 4px;
+    font-size: 14px;
+  }
+  .scan-table td {
+    white-space: normal;
+  }
 }
 
 /* the DX results: columns sorted by a click, hidden transmitters (shown on

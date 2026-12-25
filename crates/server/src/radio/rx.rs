@@ -518,11 +518,9 @@ impl Radio {
                     scan.tii.push(code.clone());
                 }
             }
-            if let Some(dx) = scan.dx.as_mut() {
-                for c in &self.tii_codes {
-                    let e = dx.tii.entry((c.main, c.sub)).or_insert(f32::MIN);
-                    *e = e.max(c.level_db);
-                }
+            for c in &self.tii_codes {
+                let e = scan.levels.entry((c.main, c.sub)).or_insert(f32::MIN);
+                *e = e.max(c.level_db);
             }
         } else if self.signal.synced {
             // tuned by hand: the codes join the multiplex's entry of the
@@ -533,6 +531,7 @@ impl Radio {
                     self.hub.broadcast_all(text(&self.service_list_json()));
                 }
             }
+            self.note_transmitters();
         }
         self.log_tii();
     }

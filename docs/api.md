@@ -56,7 +56,7 @@ instead (`X-MagicDAB-Proxy-Token`, [embedding.md](embedding.md)).
 | `GET /tii` | TII codes heard, with the transmitters the list knows |
 | `GET /channels` | the channels and where each comes from (tuner, edi, eti, file) |
 | `POST /tune` | `{"channel": "11D", "sid": "4C7E"}`: tune the main receiver, choose its station |
-| `POST /scan` | `{"action": "start"}` or `"stop"` |
+| `POST /scan` | `{"action": "start"}` or `"stop"`; the choices of the scanner's page: `"mode"` (`"fast"`, `"normal"`, `"precise"`: 4, 8 or 16 s on a multiplex), `"order"` (`"band"`, `"random"`), `"passes"` (0: until it is stopped), `"channels"` (`["5A", "11D"]`) |
 | `GET /ensemble` | the multiplex received now: labels, stations, sub-channels, FI, linking |
 | `GET /services` | its stations with DLS, slide, format, errors; `?all=true`: the whole station list |
 | `GET /services/{sid}` | one station |

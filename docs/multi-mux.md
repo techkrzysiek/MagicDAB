@@ -64,7 +64,7 @@ SPI store, TxDb, tunnel, FM tuner, follower).
 
 Only slot 0 feeds the things that are about "the" receiver: the change log
 (`observe_changes`), the service list update, dynamic label learning,
-TII, the band and DX scans, RadioDNS, the DAB/FM follower, the public
+TII, the scans, RadioDNS, the DAB/FM follower, the public
 snapshot (`/api`, link previews). Side slots give listening only: the
 ensemble, signal, audio, DLS/DL+, slides and EPG of their services.
 
@@ -97,7 +97,7 @@ is on, the listener's own slot. Allowed channels (access control) apply.
 The same slots with a second physical input: settings get `devices: [..]`
 (today `device`); slot 1 is made at start for the second stick and kept.
 Listeners choose "tuner 1 / tuner 2" (or simply the channel, and the server
-takes a free tuner when the tuner lock allows it). Scans and DX scans run on
+takes a free tuner when the tuner lock allows it). Scans run on
 one chosen tuner. Both sticks on one USB hub need enough current; two
 RTL-SDR at 2.048 MS/s are fine on USB 2.
 

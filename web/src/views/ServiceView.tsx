@@ -3,7 +3,7 @@ import { ArrowLeftRight, ChevronLeft, ChevronRight, Globe, ImageOff, Link2, List
 import { useStore, useChannelAllowed, followedLabel } from '../store'
 import type { SlideProgress } from '../store'
 import { useT } from '../i18n'
-import { Logo, Flag, FavStar, ListenerCount, CacheTag, SignalBars, Tip, useDismiss, scrollIntoList, safeUrl } from '../components/common'
+import { Logo, Flag, FavStar, ListenerCount, CacheTag, SignalBars, Tip, useDismiss, useMedia, scrollIntoList, safeUrl } from '../components/common'
 import { TuneLockButton } from '../components/TuneDialog'
 import { selectService, tune, stepChannel, tuningLocked } from '../actions'
 import { startRecording, stopRecording } from '../audio/recorder'
@@ -22,17 +22,7 @@ import { useSlideLogoUrl } from '../components/logo'
 const EMPTY: string[] = []
 
 /** True on phone sized screens (same breakpoint as the CSS). */
-function useIsMobile() {
-  const q = '(max-width: 760px)'
-  const [m, setM] = useState(() => window.matchMedia(q).matches)
-  useEffect(() => {
-    const mq = window.matchMedia(q)
-    const f = () => setM(mq.matches)
-    mq.addEventListener('change', f)
-    return () => mq.removeEventListener('change', f)
-  }, [])
-  return m
-}
+const useIsMobile = () => useMedia('(max-width: 760px)')
 
 function codecLabel(codec?: string | null, sbr?: boolean, ps?: boolean) {
   if (codec === 'DAB') return 'MP2'

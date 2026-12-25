@@ -51,6 +51,8 @@ pub struct Subscriptions {
     pub monitor: bool,
     /// The objects of the SPI carousels (the SPI view).
     pub spi_carousel: bool,
+    /// The transmitters the scans heard (dxlog.rs, the scanner's page).
+    pub scanner: bool,
 }
 
 pub struct Client {
@@ -445,6 +447,10 @@ impl Hub {
                 gated: c.gated,
             })
             .collect()
+    }
+
+    pub fn subscribed(&self, id: u64) -> Option<Subscriptions> {
+        self.clients.lock().get(&id).map(|c| c.subs)
     }
 
     /// The slot a client listens to (0: the main receiver).

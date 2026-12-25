@@ -1,4 +1,4 @@
-//! Transmitters and multiplexes left out of the results of the DX scanner:
+//! Transmitters and multiplexes left out of the list of the scanner (dxlog.rs):
 //! the local ones a receiver hears all the time, so that what is new stands
 //! out. Kept in `data/dx-hidden.json` for everybody who uses the scanner of
 //! this receiver; the results themselves stay as they were received.

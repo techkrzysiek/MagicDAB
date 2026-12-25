@@ -15,6 +15,7 @@ mod config;
 mod desktop;
 mod dtr100input;
 mod dxhidden;
+mod dxlog;
 mod dxrec;
 mod dynlabels;
 mod embed;
@@ -661,7 +662,12 @@ async fn desktop_scan_handler(
     axum::Json(v): axum::Json<serde_json::Value>,
 ) -> axum::response::Response {
     let start = v["start"].as_bool().unwrap_or(true);
-    desktop_ask(&state, &headers, radio::ApiRequest::Scan { start, who: "the app (Android Auto)".into(), admin: true }).await
+    desktop_ask(
+        &state,
+        &headers,
+        radio::ApiRequest::Scan { start, plan: serde_json::Value::Null, who: "the app (Android Auto)".into(), admin: true },
+    )
+    .await
 }
 
 /// The station list (every multiplex of the scans) for the car's browser.

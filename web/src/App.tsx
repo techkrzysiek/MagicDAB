@@ -714,8 +714,10 @@ function FollowBanner() {
 function ScanBanner() {
   const t = useT()
   const scan = useStore((s) => s.state?.scan)
+  // (the scanner's page shows it by itself)
+  const own = useStore((s) => s.view === 'scanner')
   const mayStop = useMayStopScan(scan)
-  if (!scan) return null
+  if (!scan || own) return null
   return (
     <div className="scan-banner">
       <ScanStatus scan={scan} />

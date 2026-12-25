@@ -868,6 +868,28 @@ async fn settings(State(st): State<ApiState>, ci: Ci, headers: HeaderMap, body: 
 #[derive(Deserialize)]
 struct ScanBody {
     action: String,
+    /// What the scan is to do (radio/scan.rs ScanPlan::asked).
+    #[serde(flatten)]
+    plan: serde_json::Map<String, Value>,
+}
+
+/// What is wrong with the choices for a scan: nothing is guessed for a program.
+fn scan_choices(plan: &serde_json::Map<String, Value>) -> Result<(), &'static str> {
+    let one_of = |key: &str, names: &[&str]| plan.get(key).is_none_or(|v| v.as_str().is_some_and(|s| names.contains(&s)));
+    if !one_of("mode", &["fast", "normal", "precise"]) {
+        return Err("mode: fast, normal or precise");
+    }
+    if !one_of("order", &["band", "random"]) {
+        return Err("order: band or random");
+    }
+    if plan.get("passes").is_some_and(|v| v.as_u64().is_none()) {
+        return Err("passes: a number, 0 to go on until it is stopped");
+    }
+    let known = |v: &Value| v.as_str().and_then(magicdab_dab::consts::canonical_channel).is_some();
+    if plan.get("channels").is_some_and(|v| !v.as_array().is_some_and(|a| !a.is_empty() && a.iter().all(known))) {
+        return Err("channels: a list of channels like 5A");
+    }
+    Ok(())
 }
 
 async fn scan(State(st): State<ApiState>, ci: Ci, headers: HeaderMap, body: Result<Json<ScanBody>, JsonRejection>) -> Response {
@@ -880,8 +902,12 @@ async fn scan(State(st): State<ApiState>, ci: Ci, headers: HeaderMap, body: Resu
         Some("stop") => false,
         _ => return json_error(StatusCode::BAD_REQUEST, "a body {\"action\": \"start\"} or {\"action\": \"stop\"} is needed"),
     };
+    let plan = body.map(|b| b.0.plan).unwrap_or_default();
+    if let Err(e) = scan_choices(&plan) {
+        return json_error(StatusCode::BAD_REQUEST, e);
+    }
     let admin = c.scope == Scope::Admin;
-    finish(&st, ApiRequest::Scan { start, who: c.who, admin }, None).await
+    finish(&st, ApiRequest::Scan { start, plan: Value::Object(plan), who: c.who, admin }, None).await
 }
 
 /// The description for Swagger UI and other tools, with this version.
@@ -921,6 +947,24 @@ pub fn router(radio: crossbeam_channel::Sender<Command>) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scan_is_started_only_with_choices_that_exist() {
+        let of = |v: Value| scan_choices(v.as_object().unwrap());
+        assert!(of(serde_json::json!({})).is_ok());
+        assert!(of(serde_json::json!({"mode": "fast", "order": "random", "passes": 0, "channels": ["5a", "12D"]})).is_ok());
+        for bad in [
+            serde_json::json!({"mode": "auto"}),
+            serde_json::json!({"mode": 1}),
+            serde_json::json!({"order": "up"}),
+            serde_json::json!({"passes": -1}),
+            serde_json::json!({"channels": []}),
+            serde_json::json!({"channels": ["5A", "99Z"]}),
+            serde_json::json!({"channels": "5A"}),
+        ] {
+            assert!(of(bad.clone()).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn sids_are_hex() {
