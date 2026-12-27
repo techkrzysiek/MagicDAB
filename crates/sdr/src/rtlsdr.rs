@@ -454,6 +454,8 @@ impl RtlSdr {
             match &self.mode {
                 GainMode::Hardware => {
                     sh.software_agc.store(false, Ordering::Relaxed);
+                    // (the boost was the software control's)
+                    sh.boost.store(0, Ordering::Relaxed);
                     (api.set_tuner_gain_mode)(sh.dev.0, 0);
                     (api.set_agc_mode)(sh.dev.0, 1);
                 }
@@ -738,8 +740,9 @@ impl InputDevice for RtlSdr {
         }
         sh.level.restart();
         sh.agc.lock().unwrap().new_channel();
-        // (another multiplex, maybe a strong one: the boost starts again from none)
-        if sh.boost.load(Ordering::Relaxed) > 0 {
+        // (another multiplex, maybe a strong one: the boost starts again from none;
+        // a gain set while the tuner's own AGC has it would take it from the AGC)
+        if sh.software_agc.load(Ordering::Relaxed) && sh.boost.load(Ordering::Relaxed) > 0 {
             sh.boost_request.store(usize::MAX, Ordering::Relaxed);
             sh.set_gain(api, sh.gain_index.load(Ordering::Relaxed), 0);
         }
