@@ -230,7 +230,7 @@ function handleText(m: any) {
       st.set({ serviceList: m.ensembles })
       break
     case 'time':
-      st.set({ time: { utc: m.utc, lto: m.lto ?? 0, at: Date.now() } })
+      st.set({ time: { utc: m.utc, at: Date.now() } })
       break
     case 'tii':
       st.set({ tii: m })

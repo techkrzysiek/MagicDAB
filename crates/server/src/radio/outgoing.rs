@@ -574,7 +574,7 @@ pub(super) fn signal_json(s: &SignalInfo, dev: &magicdab_sdr::DeviceStatus) -> V
 
 pub(super) fn time_json(time: Option<DabTime>, ens: &Ensemble) -> Value {
     match time {
-        Some(t) => json!({"type": "time", "utc": t.unix(), "lto": ens.lto.unwrap_or(0)}),
+        Some(t) => json!({"type": "time", "utc": t.unix(), "lto": ens.lto}),
         None => json!({"type": "time", "utc": null}),
     }
 }

@@ -376,6 +376,8 @@ function MiniPlayer() {
 function Clock() {
   const lang = useStore((s) => s.lang)
   const time = useStore((s) => s.time)
+  // (the multiplex tells its offset a moment after its time, a weak one maybe never: UTC until then)
+  const lto = useStore((s) => (s.ensemble.valid ? s.ensemble.lto ?? null : null))
   const [, force] = useState(0)
   useEffect(() => {
     const i = setInterval(() => force((x) => x + 1), 1000)
@@ -384,13 +386,14 @@ function Clock() {
   if (time.utc === null) return <span />
   // DAB time (UTC, minute resolution) advanced by local elapsed time, shown in ensemble local time
   const utc = time.utc + (Date.now() - time.at) / 1000
-  const d = new Date((utc + time.lto * 1800) * 1000)
+  const d = new Date((utc + (lto ?? 0) * 1800) * 1000)
   const pad = (n: number) => n.toString().padStart(2, '0')
   const wd = weekday(lang, d.getUTCDay())
   return (
     <span>
       {wd.charAt(0).toUpperCase() + wd.slice(1)}, {pad(d.getUTCDate())}.{pad(d.getUTCMonth() + 1)}.{d.getUTCFullYear()},{' '}
       {pad(d.getUTCHours())}:{pad(d.getUTCMinutes())}
+      {lto === null ? ' UTC' : ''}
     </span>
   )
 }

@@ -202,7 +202,7 @@ export interface Store {
   signal: Signal | null
   ensemble: Ensemble
   serviceList: EnsembleEntry[]
-  time: { utc: number | null; lto: number; at: number }
+  time: { utc: number | null; at: number }
   tii: TiiState | null
   /** the transmitters this receiver heard, and the server's clock less this one's (s) */
   heardTx: { rows: HeardTx[]; offset: number } | null
@@ -388,7 +388,7 @@ export const useStore = create<Store>((set, get) => ({
   signal: null,
   ensemble: { valid: false, channel: null, frequency: 0 },
   serviceList: [],
-  time: { utc: null, lto: 0, at: 0 },
+  time: { utc: null, at: 0 },
   tii: null,
   heardTx: null,
   follow: null,
