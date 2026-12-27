@@ -171,7 +171,7 @@ export default function DxRecordings() {
                   <td title={r.name}>{whenShort(r.time)}</td>
                   <td>{r.channel}</td>
                   <td>
-                    <b>{r.label}</b> <span className="hint">{r.ecc && r.eid ? `${r.ecc}${r.eid}` : ''}</span>
+                    <b>{r.label}</b> <span className="hint">{r.eid ? (r.ecc === '00' ? '' : r.ecc) + r.eid : ''}</span>
                     <div className="hint">
                       {reason(r)}
                       {r.tii.length ? `, TII ${r.tii.join(', ')}` : ''}

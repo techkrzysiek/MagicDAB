@@ -338,7 +338,9 @@ impl ChangeTracker {
         mute: &crate::config::NotifyMute,
     ) -> Option<ChangeEvent> {
         let eid = ens.eid?;
-        if ens.label.is_none() || ens.ecc.is_none() || ens.services.is_empty() || ens.services.values().any(|s| s.label.is_none()) {
+        // (LTO: FIG 0/9 came, the ECC alone may be that of a data service)
+        let named = ens.label.is_some() && ens.ecc.is_some() && ens.lto.is_some();
+        if !named || ens.services.is_empty() || ens.services.values().any(|s| s.label.is_none()) {
             return None;
         }
         // more capacity than a CIF has, or services without their sub-channel:
@@ -1977,6 +1979,7 @@ mod tests {
         let mut e = Ensemble {
             eid: Some(0x6A1E),
             ecc: Some(0xE2),
+            lto: Some(2),
             label: Some(Label { text: "MUX A".into(), short: "MXA".into() }),
             ..Default::default()
         };

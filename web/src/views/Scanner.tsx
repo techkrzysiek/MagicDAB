@@ -324,7 +324,7 @@ function MuxTable({ rows, focus, onFocus, sel, onSel, narrow }: { rows: DxResult
                         <b>{e.label}</b>
                       </td>
                       <td>
-                        {hex(e.ecc, 2)}
+                        {e.ecc ? hex(e.ecc, 2) : ''}
                         {hex(e.eid)}
                       </td>
                       <td>{e.services.length}</td>
@@ -521,7 +521,7 @@ function muxCsv(list: EnsembleEntry[]) {
   return [
     'Channel;Frequency;EId;ECC;Label;Services;SNR;TII;LastSeen',
     ...list.map((e) =>
-      [e.channel, e.frequency ?? '', hex(e.eid), hex(e.ecc, 2), e.label, e.services.length, e.snr.toFixed(1), e.tii.join(' '), new Date(e.lastSeen * 1000).toISOString()].join(';'),
+      [e.channel, e.frequency ?? '', hex(e.eid), e.ecc ? hex(e.ecc, 2) : '', e.label, e.services.length, e.snr.toFixed(1), e.tii.join(' '), new Date(e.lastSeen * 1000).toISOString()].join(';'),
     ),
   ].join('\n')
 }

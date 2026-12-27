@@ -76,9 +76,15 @@ impl Radio {
                 self.dxrec_signal(&v);
                 self.hub.broadcast_main(text(&v));
             }
-            RxEvent::Ensemble(e, labels) => {
+            RxEvent::Ensemble(mut e, labels) => {
                 if self.awaiting_retune {
                     return;
+                }
+                // (a weak signal may bring no ECC for long: the one heard here before)
+                if e.ecc.is_none() {
+                    if let Some(ecc) = self.channel.as_deref().and_then(|ch| self.service_list.known_ecc(ch, &e)) {
+                        Arc::make_mut(&mut e).ecc = Some(ecc);
+                    }
                 }
                 let identified = self.ensemble.eid.is_none() && e.eid.is_some();
                 // another multiplex on the same channel without a retune (an ETI/EDI

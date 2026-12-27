@@ -462,6 +462,22 @@ impl FigParser {
             e.alarm = alarm;
             self.changed();
         }
+        self.ecc_of_data();
+    }
+
+    /// The ECC while FIG 0/9 has not told it: the one inside the 32 bit SIds of
+    /// the data services (ECC, country, reference) of the country the EId has.
+    /// They come ten times a second; FIG 0/9 once a second or less, and a weak
+    /// multiplex is often left before it came through twice.
+    fn ecc_of_data(&mut self) {
+        let e = &mut self.ensemble;
+        let (None, Some(id)) = (e.ecc, e.country_id()) else { return };
+        let mut eccs = e.services.values().filter(|s| s.is_data && (s.sid >> 20) as u8 & 0x0F == id).map(|s| (s.sid >> 24) as u8);
+        let Some(ecc) = eccs.next().filter(|&ecc| crate::tables::country(ecc, id).is_some()) else { return };
+        if eccs.all(|other| other == ecc) {
+            e.ecc = Some(ecc);
+            self.changed();
+        }
     }
 
     /// One more EId of a received FIG 0/0: which ones kept coming lately.
@@ -728,6 +744,9 @@ impl FigParser {
             if changed {
                 self.changed();
             }
+        }
+        if pd {
+            self.ecc_of_data();
         }
         self.apply_pending();
     }
@@ -1633,6 +1652,41 @@ mod tests {
         p.parse_fib(&fib(&[fig0_9_of(0xE0, 0xE0)]));
         p.parse_fib(&fib(&[fig0_9_of(0xE0, 0xE0)]));
         assert_eq!(p.ensemble.ecc, Some(0xE0));
+    }
+
+    /// FIG 0/2 of the data service `sid` (32 bits), one packet mode component.
+    fn fig0_2_data(sid: u32) -> Vec<u8> {
+        let s = sid.to_be_bytes();
+        vec![0x08, 0x22, s[0], s[1], s[2], s[3], 0x01, 0xC0, 0x06]
+    }
+
+    /// A data service of the country of the EId tells the ECC before FIG 0/9
+    /// came twice; FIG 0/9 has the last word.
+    #[test]
+    fn a_data_service_tells_the_ecc() {
+        let after = |fibs: &[Vec<u8>]| {
+            let mut p = FigParser::new();
+            for f in fibs {
+                p.parse_fib(&fib(std::slice::from_ref(f)));
+            }
+            (p.ensemble.ecc, p.ensemble.lto)
+        };
+        let (eid, data) = (fig0_0(), fig0_2_data(0xE240_0017));
+        // (a service is taken when it came the same twice)
+        assert_eq!(after(&[eid.clone(), eid.clone(), data.clone()]), (None, None));
+        assert_eq!(after(&[eid.clone(), eid.clone(), data.clone(), data.clone()]), (Some(0xE2), None));
+        // before the EId
+        assert_eq!(after(&[data.clone(), data.clone(), eid.clone(), eid.clone()]), (Some(0xE2), None));
+        // FIG 0/9 says another one, before or after
+        let e0 = fig0_9_of(0xE0, 0xE0);
+        assert_eq!(after(&[eid.clone(), eid.clone(), data.clone(), data.clone(), e0.clone(), e0.clone()]), (Some(0xE0), Some(2)));
+        assert_eq!(after(&[eid.clone(), eid.clone(), e0.clone(), e0.clone(), data.clone(), data.clone()]), (Some(0xE0), Some(2)));
+        // nothing from a service of another country, an ECC that has no such country, or two that differ
+        for sid in [0xE230_0017, 0x0240_0017] {
+            assert_eq!(after(&[eid.clone(), eid.clone(), fig0_2_data(sid), fig0_2_data(sid)]), (None, None));
+        }
+        let other = fig0_2_data(0xE140_0018);
+        assert_eq!(after(&[data.clone(), data, other.clone(), other, eid.clone(), eid]), (None, None));
     }
 
     /// The first EId of a multiplex likewise: a made-up one at the start of a

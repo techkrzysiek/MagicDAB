@@ -352,7 +352,7 @@ function OtherMuxes({ svc }: { svc: Service }) {
                 {/* (under the name and the signal: the width of the menu; the frequency is the channel's) */}
                 <span className="mux-meta hint">
                   <span>
-                    EId {hex(e.ecc, 2)}
+                    EId {e.ecc ? hex(e.ecc, 2) : ''}
                     {hex(e.eid)}
                   </span>
                   {/* (another SId: hard linked, FIG 0/6) */}

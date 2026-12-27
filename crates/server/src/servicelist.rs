@@ -148,6 +148,20 @@ pub struct EnsembleEntry {
     pub sure: bool,
 }
 
+impl EnsembleEntry {
+    /// The ECC its stations and data services were stored with, when all of the
+    /// country of its EId have the same: an entry whose own a weak reception
+    /// took (versions up to 0.3.100).
+    fn ecc_inside(&self) -> Option<u8> {
+        let country = self.eid >> 12;
+        let stations = self.services.iter().filter(|s| (s.sid >> 12) as u16 == country).filter_map(|s| s.ecc);
+        let data = self.data.iter().filter(|d| (d.sid >> 20) as u16 & 0x0F == country).map(|d| (d.sid >> 24) as u8);
+        let mut eccs = stations.chain(data).filter(|&ecc| ecc != 0);
+        let ecc = eccs.next()?;
+        eccs.all(|other| other == ecc).then_some(ecc)
+    }
+}
+
 fn yes() -> bool {
     true
 }
@@ -188,7 +202,11 @@ impl ServiceList {
     }
 
     pub fn load(dir: &Path) -> Self {
-        std::fs::read_to_string(path(dir)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        let mut list: Self = std::fs::read_to_string(path(dir)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        for e in list.ensembles.iter_mut().filter(|e| e.ecc == 0) {
+            e.ecc = e.ecc_inside().unwrap_or(0);
+        }
+        list
     }
 
     pub fn save(&self, dir: &Path) {
@@ -201,8 +219,15 @@ impl ServiceList {
         }
     }
 
-    /// Insert or replace the entry of an ensemble received on `channel`.
-    /// Returns true when the list changed.
+    /// The ECC of the multiplex `ens` from earlier receptions on `channel`. Under
+    /// another name (or none yet) it may be a multiplex of another country.
+    pub fn known_ecc(&self, channel: &str, ens: &Ensemble) -> Option<u8> {
+        let name = |s: &str| s.trim().to_lowercase();
+        let (eid, label) = (ens.eid?, name(&ens.label.as_ref()?.text));
+        let e = self.ensembles.iter().find(|e| e.channel == channel && e.eid == eid && name(&e.label) == label)?;
+        Some(e.ecc).filter(|&ecc| ecc != 0)
+    }
+
     /// The receiver hears `eid` on `channel` now: the entry's time and signal
     /// are refreshed (also while nothing else in it changes) and the TII codes
     /// decoded join its own (the oldest go beyond TII_KEPT). True when a code
@@ -235,8 +260,11 @@ impl ServiceList {
         added || forgot
     }
 
+    /// Insert or replace the entry of an ensemble received on `channel`.
+    /// Returns true when the list changed.
     pub fn update(&mut self, channel: &str, frequency: u32, ens: &Ensemble, snr: f32) -> bool {
         let Some(eid) = ens.eid else { return false };
+        let ecc = ens.ecc.or_else(|| self.known_ecc(channel, ens));
         let label = ens.label.as_ref().map(|l| l.text.clone()).unwrap_or_default();
         if label.is_empty() {
             return false;
@@ -256,7 +284,7 @@ impl ServiceList {
                     pty: s.pty,
                     codec: if p.map(|c| c.is_dabplus()).unwrap_or(false) { "DAB+".into() } else { "DAB".into() },
                     bitrate: sc.map(|x| x.bitrate).unwrap_or(0),
-                    ecc: s.ecc.or(ens.ecc),
+                    ecc: s.ecc.or(ecc),
                     protection: sc.map(|x| x.protection_label.clone()).unwrap_or_default(),
                     language: s.language.or_else(|| p.and_then(|c| c.language)),
                     subch: p.and_then(|c| c.subch_id),
@@ -315,7 +343,7 @@ impl ServiceList {
             channel: channel.to_string(),
             frequency,
             eid,
-            ecc: ens.ecc.unwrap_or(0),
+            ecc: ecc.unwrap_or(0),
             label,
             short: ens.label.as_ref().map(|l| l.short.clone()).unwrap_or_default(),
             services,
@@ -390,6 +418,7 @@ impl ServiceList {
         match self.ensembles.iter_mut().find(|e| e.channel == channel && e.eid == eid) {
             Some(e) => {
                 let changed = replaced
+                    || e.ecc != entry.ecc
                     || e.services != entry.services
                     || e.label != entry.label
                     || e.short != entry.short
@@ -509,6 +538,57 @@ mod tests {
         // (lists saved before: sure)
         let old: EnsembleEntry = serde_json::from_value(serde_json::json!({"channel": "5A", "frequency": 0, "eid": 1, "ecc": 0, "label": "A", "short": "", "services": [], "lastSeen": 0})).unwrap();
         assert!(old.sure);
+    }
+
+    /// A weak reception that caught no ECC leaves the one known, that of the
+    /// stations too. Under another name it may be a multiplex of another country.
+    #[test]
+    fn a_reception_without_the_ecc_leaves_the_one_known() {
+        let mut l = ServiceList::default();
+        let eccs = |l: &ServiceList| (l.ensembles[0].ecc, l.ensembles[0].services.iter().map(|s| s.ecc).collect::<Vec<_>>());
+        let weak = Ensemble { ecc: None, ..mux() };
+        l.update("5A", 174928, &weak, 1.0);
+        assert_eq!(eccs(&l), (0, vec![None, None]));
+        // (worth saving when only the ECC is new)
+        assert!(l.update("5A", 174928, &Ensemble { ecc: Some(0xE1), ..mux() }, 20.0));
+        assert_eq!(eccs(&l), (0xE1, vec![Some(0xE1); 2]));
+        assert!(!l.update("5A", 174928, &weak, 1.0));
+        assert_eq!(eccs(&l), (0xE1, vec![Some(0xE1); 2]));
+        // (what the receiver shows meanwhile: only on this channel and under this name)
+        assert_eq!(l.known_ecc("5A", &weak), Some(0xE1));
+        assert_eq!(l.known_ecc("5B", &weak), None);
+        assert_eq!(l.known_ecc("5A", &Ensemble { label: None, ..weak.clone() }), None);
+        // another one received: that one
+        l.update("5A", 174928, &Ensemble { ecc: Some(0xE3), ..mux() }, 20.0);
+        assert_eq!(eccs(&l), (0xE3, vec![Some(0xE3); 2]));
+        let named = Ensemble { label: ens(0x4B6E, "MUX B").label, ..weak };
+        l.update("5A", 174928, &named, 1.0);
+        assert_eq!(eccs(&l), (0, vec![None, None]));
+    }
+
+    /// An entry that lost its ECC to a weak reception gets it back from its own
+    /// stations and data services, when they agree.
+    #[test]
+    fn a_lost_ecc_comes_back_from_the_stations() {
+        let dir = std::env::temp_dir().join(format!("magicdab-ecc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let svc = |sid: u32, ecc: Option<u8>| serde_json::json!({"sid": sid, "scids": 0, "label": "A", "short": "", "pty": null, "codec": "DAB+", "bitrate": 96, "ecc": ecc});
+        let data =
+            |sid: u32| serde_json::json!({"sid": sid, "label": "SPI", "short": "", "subch": 1, "packet": 1, "apps": [], "ca": false});
+        let ens = |ch: &str, ecc: u8, services: Vec<serde_json::Value>, data: Vec<serde_json::Value>| serde_json::json!({"channel": ch, "frequency": 0, "eid": 0x4B6E, "ecc": ecc, "label": ch, "short": "", "services": services, "data": data, "lastSeen": 0});
+        let list = serde_json::json!({"ensembles": [
+            ens("5A", 0, vec![svc(0x4A11, None), svc(0x4A12, Some(0xE1))], vec![]),
+            ens("5B", 0, vec![svc(0x4A11, None)], vec![data(0xE140_0001)]),
+            // (a station of another country, one that differs, nothing known, one that has its own)
+            ens("5C", 0, vec![svc(0x5A11, Some(0xE1))], vec![data(0xE150_0001)]),
+            ens("5D", 0, vec![svc(0x4A11, Some(0xE1)), svc(0x4A12, Some(0xE2))], vec![]),
+            ens("6A", 0, vec![svc(0x4A11, None)], vec![]),
+            ens("6B", 0xE3, vec![svc(0x4A11, Some(0xE1))], vec![]),
+        ]});
+        std::fs::write(path(&dir), list.to_string()).unwrap();
+        let got: Vec<u8> = ServiceList::load(&dir).ensembles.iter().map(|e| e.ecc).collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(got, [0xE1, 0xE1, 0, 0, 0, 0xE3]);
     }
 
     #[test]
