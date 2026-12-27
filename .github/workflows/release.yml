@@ -107,7 +107,7 @@ jobs:
 
   macos:
     needs: version
-    runs-on: macos-26
+    runs-on: macos-26-intel
     # (built here only: a broken macOS build does not hold up the others)
     continue-on-error: true
     steps:

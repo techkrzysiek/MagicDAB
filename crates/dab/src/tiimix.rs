@@ -385,7 +385,7 @@ impl TiiMix {
         let sum = looks.fold((0.0, Beside { code, made: 0.0, sent: 0.0 }), |(n, a), (w, b)| {
             (n + w, Beside { code, made: a.made + w * b.made, sent: a.sent + w * b.sent })
         });
-        (sum.0 > 0.0).then(|| Beside { code, made: sum.1.made / sum.0, sent: sum.1.sent / sum.0 })
+        (sum.0 > 0.0).then_some(Beside { code, made: sum.1.made / sum.0, sent: sum.1.sent / sum.0 })
     }
 
     /// Whether a code is a transmitter's own, not made by the stronger ones. None
