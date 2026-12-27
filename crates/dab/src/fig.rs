@@ -1396,6 +1396,11 @@ impl FigParser {
         };
         match ext {
             0 => {
+                // (it says whose name it is: of two multiplexes on the channel
+                // the other one may come through for a moment)
+                if body.len() < 2 || self.ensemble.eid != Some(u16be(body, 0)) {
+                    return;
+                }
                 if let Some(l) = label_at(2) {
                     let known = self.ensemble.label.as_ref() == Some(&l);
                     if self.label_heard((0, 0, 0), &l, known) && !known {
@@ -1724,6 +1729,38 @@ mod tests {
         assert!(!p.ensemble.eid_sure);
         p.parse_fib(&fib(&[fig0_0_of(0x1A2D)]));
         assert!(p.ensemble.eid_sure);
+    }
+
+    /// The name of another multiplex on the channel, heard for a moment while
+    /// the EId stays, is not the name of this one.
+    #[test]
+    fn the_name_of_another_multiplex_is_not_taken() {
+        let name = |eid: u16, text: &str| {
+            let mut v = fig1_1(eid, text);
+            v[1] = 0x00;
+            v
+        };
+        let mut p = FigParser::new();
+        // (nor one that came before it was known whose it is)
+        for _ in 0..2 {
+            p.parse_fib(&fib(&[name(0x5D62, "MUX B")]));
+        }
+        assert_eq!(p.ensemble.label, None);
+        for _ in 0..2 {
+            p.parse_fib(&fib(&[fig0_0()]));
+        }
+        for _ in 0..2 {
+            p.parse_fib(&fib(&[name(0x4D62, "MUX A")]));
+        }
+        for _ in 0..4 {
+            p.parse_fib(&fib(&[name(0x5D62, "MUX B")]));
+        }
+        assert_eq!(p.ensemble.label.as_ref().map(|l| l.text.as_str()), Some("MUX A"));
+        // its own new name is taken
+        for _ in 0..2 {
+            p.parse_fib(&fib(&[name(0x4D62, "MUX A2")]));
+        }
+        assert_eq!(p.ensemble.label.map(|l| l.text), Some("MUX A2".into()));
     }
 
     #[test]
