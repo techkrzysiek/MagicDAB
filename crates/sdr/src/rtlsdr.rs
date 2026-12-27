@@ -790,7 +790,11 @@ impl InputDevice for RtlSdr {
         // overload the tuner until the AGC walks the gain back down
         if sh.software_agc.load(Ordering::Relaxed) && (i > c || (jump && i != c)) {
             sh.gain_request.store(usize::MAX, Ordering::Relaxed);
-            sh.set_gain_index(api, c);
+            // (up: the boost made up for the low gain, on top of a high one it
+            // would overload the ADC)
+            let boost = if i < c { 0 } else { sh.boost.load(Ordering::Relaxed) };
+            sh.boost_request.store(usize::MAX, Ordering::Relaxed);
+            sh.set_gain(api, c, boost);
         }
     }
 

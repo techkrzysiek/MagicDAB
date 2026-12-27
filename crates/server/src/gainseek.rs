@@ -9,8 +9,9 @@
 //! Without (good) reception the gain range is swept in big steps, measured
 //! by the SNR seen in the depth of the null symbol, which needs no
 //! synchronisation: a weak channel next to strong ones may only appear at a
-//! much lower gain. With reception the ceiling is refined by hill climbing on
-//! the demodulator SNR. The best ceiling is remembered per channel.
+//! much lower gain, one far from any only at the highest. With reception the
+//! ceiling is refined by hill climbing on the demodulator SNR. The best
+//! ceiling is remembered per channel.
 //!
 //! The AGC climbs to a higher ceiling only as far as the ADC level allows.
 //! A ceiling above the gain it can use (a strong signal) comes down to that
@@ -45,7 +46,8 @@
 //! (`STALL`). A probe that looks better is looked at again from the old
 //! ceiling (A, B, A): a signal fading or growing between two measurements
 //! makes the later one look better or worse. Sweeps that find nothing come
-//! less and less often (`SWEEP_AGAIN_MAX`).
+//! less and less often (`SWEEP_AGAIN_MAX`), and so does a gain found much
+//! worse (`BAD_AGAIN_MAX`).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -90,6 +92,11 @@ const BER_COUNTED: f32 = 1e-3;
 /// ratio of one second moves by a quarter around its mean at a steady gain
 /// (measured at an SNR of 10.6 dB: 6.0e-2 to 9.2e-2 around 7.4e-2).
 const BER_BETTER: f32 = 0.7;
+/// Bit error ratio from which about the same one at two gains says nothing of
+/// them: where the decoder gets nothing out, the errors it counts are its own.
+/// (measured: 0.11 at an SNR of -9 dB, 0.14 at 3 dB, 0.10 at 6 dB with every
+/// FIB good)
+const BER_BLIND: f32 = 8e-2;
 /// Bit error ratio from which the reception is not good whatever the SNR:
 /// what an undistorted signal has at about 11 dB.
 const GOOD_BER: f32 = 1e-2;
@@ -120,6 +127,13 @@ const RISE_CLIMB: Duration = Duration::from_secs(8);
 const FOUND_SNR: f32 = 1.0;
 /// A sweep stops going further once a level is this much worse than the best (dB).
 const WORSE_DB: f32 = 3.0;
+/// A probe that is `WORSE_DB` worse ends as soon as that shows in this many
+/// reports, and its gain waits twice as long each time, from `MAX_INTERVAL` up
+/// to this; from the start again once the reception is `WORSE_DB` poorer than
+/// it was then. (measured on an FC0013, whose table has nothing between -5.4 and
+/// 5.8 dB: a probe down took the SNR from 13.6 to 3 dB for 5 s, every 4 min)
+const WORSE_REPORTS: u32 = 4;
+const BAD_AGAIN_MAX: Duration = Duration::from_secs(6 * 3600);
 /// After tuning, a synchronised signal whose FIC comes through is left at its
 /// gain until its audio comes out, at most this long from the synchronisation.
 /// (measured: a multiplex at an SNR of about 2 dB, synchronised at the gain learned,
@@ -186,14 +200,14 @@ struct Quality {
 
 impl Quality {
     /// Better than `base` by more than a steady signal differs between two
-    /// measurements: by the bit errors where there are enough to count,
-    /// else by the SNR.
+    /// measurements: by the bit errors where there are enough to count, by the
+    /// SNR where there are few, or too many of both to tell them apart.
     fn better_than(&self, base: &Quality) -> bool {
-        if self.ber.max(base.ber) >= BER_COUNTED {
-            self.ber < base.ber * BER_BETTER
-        } else {
-            self.snr > base.snr + ACCEPT_DB
+        if self.ber.max(base.ber) < BER_COUNTED {
+            return self.snr > base.snr + ACCEPT_DB;
         }
+        let blind = self.ber.min(base.ber) >= BER_BLIND && base.ber >= self.ber * BER_BETTER;
+        self.ber < base.ber * BER_BETTER || blind && self.snr > base.snr + WORSE_DB
     }
 
     /// Nothing to win by another gain.
@@ -232,15 +246,20 @@ enum Phase {
     Wait(Instant),
 }
 
-/// A sweep over the gain range: the starting level, then the ones below it,
-/// then (if going down did not help) the ones above it.
+/// A sweep over the gain range: the starting level, then the ones on one side
+/// of it, then (unless they brought reception) those on the other. Below it
+/// first where strong signals may hide the channel; with much room left by the
+/// level nothing strong is near and it is the tuner's own noise that hides a
+/// weak one: from the highest gain the level allows down.
 struct Sweep {
     start: usize,
-    down: Vec<usize>,
-    up: Vec<usize>,
-    /// Level being measured and whether it belongs to `up`.
+    /// The levels to come of both sides, the next one last.
+    legs: [Vec<usize>; 2],
+    /// Level being measured and the side it is of.
     level: usize,
-    upward: bool,
+    leg: usize,
+    /// The first side is the one above the start, from the top.
+    from_top: bool,
     measure_from: Instant,
     until: Instant,
     best: Option<(f32, usize)>,
@@ -248,6 +267,16 @@ struct Sweep {
     at_start: Option<f32>,
     max: f32,
     reports: u32,
+}
+
+/// A gain found much worse than the ceiling.
+#[derive(Clone, Copy)]
+struct Bad {
+    /// Not tried again before.
+    until: Instant,
+    wait: Duration,
+    /// The poorest reception (SNR at the ceiling) it was found worse at.
+    snr: f32,
 }
 
 /// A gain ceiling for the device.
@@ -281,6 +310,8 @@ pub struct GainSeeker {
     rising: bool,
     /// Channels where no rise is tried until a time (one was no better).
     no_rise: HashMap<String, Instant>,
+    /// Gains (table index) of a channel a probe found much worse.
+    bad: HashMap<(String, usize), Bad>,
     /// The gain the device reported last, and since when; when a rise began.
     gain_moved: (usize, Instant),
     rise_from: Instant,
@@ -328,6 +359,7 @@ impl GainSeeker {
             learned_dirty: false,
             rising: false,
             no_rise: HashMap::new(),
+            bad: HashMap::new(),
             gain_moved: (usize::MAX, Instant::now()),
             rise_from: Instant::now(),
             tuned: None,
@@ -484,7 +516,10 @@ impl GainSeeker {
         // (a rise is measured to its end: a sweep would start from a gain the device is not at)
         if !synced {
             let (since, after) = if smart() {
-                (*self.lost_since.get_or_insert(now), if self.known || self.heard { SWEEP_AFTER_KNOWN } else { SWEEP_AFTER })
+                // (far below what the level allows: the gain learned is of other conditions)
+                let trusted =
+                    (self.known || self.heard) && self.gains[self.top(self.ceiling, room)] - self.gains[self.ceiling] < RISE_ROOM_DB;
+                (*self.lost_since.get_or_insert(now), if trusted { SWEEP_AFTER_KNOWN } else { SWEEP_AFTER })
             } else {
                 (*self.trouble_since.get_or_insert(now), SWEEP_AFTER)
             };
@@ -493,11 +528,11 @@ impl GainSeeker {
                 // what it gave then, not what is seen in the gap (a transmitter
                 // back during the sweep shows at whichever level is measured then)
                 let before = if smart() { self.synced_at.and(self.snr_avg) } else { None };
-                return self.start_sweep(now, false, before);
+                return self.start_sweep(now, false, before, room);
             }
         } else if acquiring && self.stalled && !self.swept && again && !self.rising {
             // synchronised, but no FIC comes through at this gain: no use waiting
-            return self.start_sweep(now, true, self.snr_avg);
+            return self.start_sweep(now, true, self.snr_avg, room);
         } else if snr < POOR_SNR {
             let since = *self.trouble_since.get_or_insert(now);
             // not while the audio plays where the gain was learned (the probes go on
@@ -516,7 +551,7 @@ impl GainSeeker {
                 // (another gain has to beat what this one gave just before; after
                 // a long trouble, what it gives now)
                 let before = self.snr_good.filter(|(_, t)| now.duration_since(*t) < GOOD_FRESH).map(|(s, _)| s).or(self.snr_avg);
-                return self.start_sweep(now, true, before.filter(|_| smart()));
+                return self.start_sweep(now, true, before.filter(|_| smart()), room);
             }
         } else {
             self.trouble_since = None;
@@ -531,10 +566,14 @@ impl GainSeeker {
                 }
                 return self.rise_failed(None, now);
             }
-            let probing = matches!(self.phase, Phase::ProbeSettle { .. } | Phase::Probe { .. });
+            let probing = match self.phase {
+                Phase::ProbeSettle { base, .. } | Phase::Probe { base, .. } => Some(base),
+                _ => None,
+            };
             self.phase = Phase::Settle(now + SETTLE);
-            if probing {
+            if let Some(base) = probing {
                 // the probe lost the signal: go back and try the other way next time
+                self.note_bad(base.snr, now);
                 self.dir = -self.dir;
                 return Some(Ceiling { index: self.ceiling, jump: true });
             }
@@ -634,6 +673,16 @@ impl GainSeeker {
                 let (sum, errors, n) = (sum + snr, errors + ber, n + 1);
                 // (a rise: the AGC a step below where it climbed to is still there)
                 let off = off || gain.is_some_and(|g| if self.rising { g + 1 < self.probe } else { g != self.probe });
+                if !self.rising && n >= WORSE_REPORTS && sum / (n as f32) < base.snr - WORSE_DB {
+                    log::info!(
+                        "gain: {:.1} dB kept, {:.1} dB was much worse ({base} -> SNR {:.1} dB)",
+                        self.gains[self.ceiling],
+                        self.gains[self.probe],
+                        sum / n as f32
+                    );
+                    self.note_bad(base.snr, now);
+                    return self.probe_failed(now);
+                }
                 if now < until || n < 6 {
                     self.phase = Phase::Probe { until, base, sum, ber: errors, n, off };
                     return None;
@@ -711,16 +760,14 @@ impl GainSeeker {
     /// the gain is at, with much room left by the level (`RISE_ROOM_DB`): the
     /// ceiling to try instead, most of the room up.
     fn start_rise(&mut self, base: Quality, room: Option<f32>, gain: usize, now: Instant) -> Option<Ceiling> {
-        let room = room.filter(|&r| r >= RISE_ROOM_DB)?;
-        if base.snr >= RISE_BELOW_SNR || gain != self.ceiling {
+        let target = self.top(self.ceiling, room);
+        if target == self.ceiling || base.snr >= RISE_BELOW_SNR || gain != self.ceiling {
             return None;
         }
         let channel = self.channel.as_ref()?;
         if self.no_rise.get(channel).is_some_and(|&until| now < until) {
             return None;
         }
-        let most = self.gains[self.ceiling] + room - RISE_MARGIN_DB;
-        let target = (self.ceiling + 1..self.gains.len()).take_while(|&i| self.gains[i] <= most).last()?;
         self.probe = target;
         self.rising = true;
         self.rise_from = now;
@@ -770,10 +817,29 @@ impl GainSeeker {
         Some(Ceiling { index: self.ceiling, jump: true })
     }
 
+    /// The gain of the next probe in the direction `dir`, unless it was found
+    /// much worse not long ago and the reception is about as good as then.
+    fn probe_level(&self, base: &Quality, now: Instant) -> Option<usize> {
+        let p = self.step(self.dir)?;
+        let bad = self.channel.as_ref().and_then(|c| self.bad.get(&(c.clone(), p)));
+        bad.is_none_or(|b| now >= b.until || base.snr < b.snr - WORSE_DB).then_some(p)
+    }
+
+    /// The gain probed was much worse than the ceiling, where the SNR was `snr`.
+    fn note_bad(&mut self, snr: f32, now: Instant) {
+        let Some(channel) = self.channel.clone() else { return };
+        let key = (channel, self.probe);
+        let (wait, snr) = match self.bad.get(&key) {
+            Some(b) if snr >= b.snr - WORSE_DB => ((b.wait * 2).min(BAD_AGAIN_MAX), snr.min(b.snr)),
+            _ => (MAX_INTERVAL, snr),
+        };
+        self.bad.insert(key, Bad { until: now + wait, wait, snr });
+    }
+
     fn start_probe(&mut self, base: Quality, now: Instant) -> Option<Ceiling> {
-        let p = self.step(self.dir).or_else(|| {
+        let p = self.probe_level(&base, now).or_else(|| {
             self.dir = -self.dir;
-            self.step(self.dir)
+            self.probe_level(&base, now)
         });
         match p {
             Some(p) => {
@@ -786,6 +852,14 @@ impl GainSeeker {
                 None
             }
         }
+    }
+
+    /// The highest gain the level allows, where it leaves much room above
+    /// `from` (`RISE_ROOM_DB`), else `from`.
+    fn top(&self, from: usize, room: Option<f32>) -> usize {
+        let Some(room) = room.filter(|&r| r >= RISE_ROOM_DB) else { return from };
+        let most = self.gains[from] + room - RISE_MARGIN_DB;
+        (from + 1..self.gains.len()).take_while(|&i| self.gains[i] <= most).last().unwrap_or(from)
     }
 
     /// Levels `SWEEP_STEP_DB` apart from `start` towards `dir`, ending at the
@@ -811,7 +885,7 @@ impl GainSeeker {
     /// A sweep from the ceiling; `at_start`: the SNR of the synchronised signal
     /// there, measured since tuning (the first levels after tuning or a change
     /// of the gain show it worse than it is).
-    fn start_sweep(&mut self, now: Instant, synced: bool, at_start: Option<f32>) -> Option<Ceiling> {
+    fn start_sweep(&mut self, now: Instant, synced: bool, at_start: Option<f32>, room: Option<f32>) -> Option<Ceiling> {
         let start = self.ceiling;
         if synced {
             let snr = at_start.or(self.snr_avg).unwrap_or(0.0);
@@ -822,13 +896,23 @@ impl GainSeeker {
         let mut down = self.sweep_levels(start, -1.0);
         down.reverse();
         let mut up = self.sweep_levels(start, 1.0);
-        up.reverse();
+        let top = self.top(start, room);
+        let from_top = top > start;
+        let legs = if from_top {
+            // (the next one last; none close to the top but the top)
+            up.retain(|&i| self.gains[i] <= self.gains[top] - SWEEP_STEP_DB / 2.0);
+            up.push(top);
+            [up, down]
+        } else {
+            up.reverse();
+            [down, up]
+        };
         let mut sw = Sweep {
             start,
-            down,
-            up,
+            legs,
             level: start,
-            upward: false,
+            leg: 0,
+            from_top,
             measure_from: now,
             until: now + SWEEP_MEASURE,
             best: at_start.map(|q| (q, start)),
@@ -839,7 +923,7 @@ impl GainSeeker {
         self.swept = true;
         self.last_sweep = Some(now);
         // the start known: straight to the next level
-        let first = if at_start.is_some() { sw.down.pop() } else { None };
+        let first = if at_start.is_some() { sw.legs[0].pop() } else { None };
         if let Some(level) = first {
             sw.level = level;
             sw.measure_from = now + SWEEP_SETTLE;
@@ -863,17 +947,21 @@ impl GainSeeker {
         if sw.level == sw.start && sw.at_start.is_none() {
             sw.at_start = Some(sw.max);
         }
-        let worse = sw.best.is_some_and(|(b, _)| b >= FOUND_SNR && sw.max < b - WORSE_DB);
+        // (from the top: past the best the SNR only goes down)
+        let slack = if sw.from_top && sw.leg == 0 { 0.0 } else { WORSE_DB };
+        let worse = sw.best.is_some_and(|(b, _)| b >= FOUND_SNR && sw.max < b - slack);
         if sw.best.is_none_or(|(b, _)| sw.max > b) {
             sw.best = Some((sw.max, sw.level));
         }
         let (best, best_level) = sw.best.unwrap();
-        let next = if !sw.upward && !worse && !sw.down.is_empty() {
-            sw.down.pop()
-        } else if best_level == sw.start && !(sw.upward && worse) && !sw.up.is_empty() {
-            // going down did not help: the levels above
-            sw.upward = true;
-            sw.up.pop()
+        // (no reception yet: a level that looks a little better by the noise
+        // of the measurement is none, the other side is looked at all the same)
+        let found = best >= FOUND_SNR && best_level != sw.start;
+        let next = if !worse && !sw.legs[sw.leg].is_empty() {
+            sw.legs[sw.leg].pop()
+        } else if sw.leg == 0 && !found {
+            sw.leg = 1;
+            sw.legs[1].pop()
         } else {
             None
         };
@@ -1016,6 +1104,143 @@ mod tests {
 
     fn run(curve: impl Fn(f32) -> f32, start_channel: &str, seconds: u64) -> f32 {
         run_curve(|db| Some(curve(db)), start_channel, seconds)
+    }
+
+    /// A weak multiplex, synchronised at any gain but received only at a high
+    /// one (its SNR by the gain: `curve`), on a channel with the ceiling
+    /// `learned` and gains up to `limit` allowed by the level: seconds until an
+    /// SNR over 5 dB, and the gain after two minutes.
+    fn weak_multiplex(curve: impl Fn(f32) -> f32, learned: f32, limit: usize) -> (Option<f32>, f32) {
+        let mut g = GainSeeker::new();
+        g.learn_db("12A", learned);
+        let start = g.retune("12A", &GAINS).unwrap();
+        let mut dev = Device { gain: start, ceiling: start, limit, ticks: 0, changes: 0, over: 0 };
+        let t0 = Instant::now();
+        let (mut noise, mut fibs, mut found) = (0x1234u32, 0u64, None);
+        for k in 0..120 * 4 {
+            noise = noise.wrapping_mul(1103515245).wrapping_add(12345);
+            let snr = curve(GAINS[dev.gain]) + ((noise >> 16) % 100) as f32 / 100.0 - 0.5;
+            fibs += if snr > 3.0 { 20 } else { 0 };
+            let r = Report {
+                synced: k > 6,
+                snr,
+                null_snr: snr,
+                ber: if snr > 3.0 { 0.1 } else { 0.3 },
+                gain: Some(dev.gain),
+                room: dev.room(),
+                audio: false,
+                fibs,
+            };
+            if snr > 5.0 {
+                found.get_or_insert(k as f32 / 4.0);
+            }
+            if let Some(c) = g.on_signal(r, t0 + Duration::from_millis(250 * k)) {
+                dev.apply(c);
+            }
+            dev.agc();
+        }
+        (found, GAINS[dev.gain])
+    }
+
+    /// The gains of an FC0013: nothing between -5.4 and 5.8 dB, nor between 7.1 and 17.9 dB.
+    const FC0013: [f32; 23] =
+        [-9.9, -7.3, -6.5, -6.3, -6.0, -5.8, -5.4, 5.8, 6.1, 6.3, 6.5, 6.7, 6.8, 7.0, 7.1, 17.9, 18.1, 18.2, 18.4, 18.6, 18.8, 19.1, 19.7];
+
+    /// An FC0013 with an SNR by the gain and the second, from 5.8 dB: the SNR and
+    /// the gain at every report (four a second).
+    fn run_fc0013(seconds: u64, curve: impl Fn(f32, u64) -> f32) -> Vec<(f32, f32)> {
+        let mut g = GainSeeker::new();
+        g.learn_db("12A", 5.8);
+        let start = g.retune("12A", &FC0013).unwrap();
+        let mut dev = Device { gain: start, ceiling: start, limit: 14, ticks: 0, changes: 0, over: 0 };
+        let t0 = Instant::now();
+        let (mut noise, mut out) = (7u32, Vec::new());
+        for k in 0..seconds * 4 {
+            noise = noise.wrapping_mul(1103515245).wrapping_add(12345);
+            let snr = curve(FC0013[dev.gain], k / 4) + ((noise >> 16) % 100) as f32 / 250.0 - 0.2;
+            out.push((snr, FC0013[dev.gain]));
+            let r = Report {
+                synced: true,
+                snr,
+                null_snr: snr,
+                // (measured: 0.015 at 17.8 dB, 0.043 at 10.5 dB, 0.12 at 3.3 dB)
+                ber: 0.015 * 10f32.powf(-0.0626 * (snr - 17.8)),
+                gain: Some(dev.gain),
+                room: Some(FC0013[dev.limit] - FC0013[dev.gain] + 0.5),
+                audio: snr > 5.0,
+                fibs: k * 30,
+            };
+            if let Some(c) = g.on_signal(r, t0 + Duration::from_millis(250 * k)) {
+                dev.apply(c);
+            }
+            dev.agc();
+        }
+        out
+    }
+
+    /// A gain across a gap of the table that costs the sound is not tried every few minutes.
+    #[test]
+    fn a_gain_much_worse_is_tried_less_and_less_often() {
+        // (measured: 13.6 dB at 5.8 to 7.1 dB, 3.2 dB below the gap, 6 dB above it)
+        let out = run_fc0013(4 * 3600, |g, _| {
+            if g < 0.0 {
+                3.2
+            } else if g < 10.0 {
+                13.6
+            } else {
+                6.0
+            }
+        });
+        let lost = out.iter().filter(|r| r.0 < 5.0).count() as f32 / 4.0;
+        assert!(lost < 20.0, "{lost} s without sound in four hours");
+        assert!((5.8..=7.1).contains(&out.last().unwrap().1));
+    }
+
+    /// It is tried again at once when the reception gets poor (a strong transmitter
+    /// came on near), and the way back is found when that is gone, although the
+    /// reception at the low gain stays the same.
+    #[test]
+    fn a_gain_much_worse_is_not_given_up() {
+        // (measured: 17.6 dB at 5.8 to 7.1 dB, 10.2 dB below the gap, 1.8 dB overloaded)
+        let strong = 3600..7200;
+        let out = run_fc0013(3 * 3600, |g, s| {
+            if g < 0.0 {
+                10.2
+            } else if g < 10.0 && !strong.contains(&s) {
+                17.6
+            } else {
+                1.8
+            }
+        });
+        // (the gain most of a minute was at)
+        let at = |s: usize| out[s * 4..(s + 60) * 4].iter().filter(|r| r.1 < 0.0).count() > 120;
+        assert!(!at(3500), "below the gap before");
+        assert!(at(3600 + 120), "not below the gap two minutes after the strong signal came");
+        assert!(!at(7200 + 900), "still below the gap a quarter of an hour after it was gone");
+    }
+
+    /// Nothing strong near and a learned ceiling far too low (from a burst, or
+    /// from noise that looked like a signal): the high gains are tried first.
+    #[test]
+    fn a_weak_signal_with_room_is_looked_for_from_the_top() {
+        // (measured: 6 dB at 49.6 dB, -5 dB at 1.4 dB)
+        let curve = |g: f32| -5.0 + 11.0 * ((g - 2.0) / 38.0).clamp(0.0, 1.0);
+        for learned in [0.0, 1.4, 3.7, 8.7, 16.6, 28.0] {
+            let (found, gain) = weak_multiplex(curve, learned, GAINS.len() - 1);
+            assert!(found.is_some_and(|t| t < 7.0), "learned {learned}: found after {found:?} s");
+            assert!(gain >= 36.0, "learned {learned}: {gain} dB after two minutes");
+        }
+    }
+
+    /// The gains below first, where the level leaves little room; levels that
+    /// only look a little better there by the noise do not end the search.
+    #[test]
+    fn a_sweep_that_finds_nothing_below_looks_above() {
+        let curve = |g: f32| if g < 33.0 { -5.0 - (g - 28.0).abs() / 100.0 } else { 7.0 };
+        let limit = GAINS.iter().position(|&g| g == 36.4).unwrap();
+        let (found, gain) = weak_multiplex(curve, 28.0, limit);
+        assert!(found.is_some_and(|t| t < 16.0), "found after {found:?} s");
+        assert!(gain >= 33.0, "{gain} dB after two minutes");
     }
 
     #[test]
@@ -1371,6 +1596,19 @@ mod tests {
         // not by what a steady signal differs between two measurements
         assert!(!q(10.0, 5e-2).better_than(&q(10.0, 6e-2)));
         assert!(q(31.0, 5e-3).good() && !q(31.0, 2e-2).good() && !q(29.0, 0.0).good());
+    }
+
+    /// Where neither gain brings anything out of the decoder its bit errors
+    /// say nothing: the SNR does.
+    #[test]
+    fn too_many_bit_errors_leave_it_to_the_snr() {
+        let q = |snr: f32, ber: f32| Quality { snr, ber };
+        assert!(q(2.8, 0.14).better_than(&q(-9.1, 0.11)));
+        assert!(!q(-9.1, 0.11).better_than(&q(2.8, 0.14)));
+        assert!(q(6.0, 0.096).better_than(&q(-5.0, 0.11)));
+        // (one that decodes well enough to count is better by its errors)
+        assert!(q(5.0, 0.04).better_than(&q(5.0, 0.12)));
+        assert!(!q(12.0, 0.12).better_than(&q(5.0, 0.04)));
     }
 
     #[test]
